@@ -28,3 +28,5 @@ build/android/build/
 Thumbs.db
 *.swp
 *~
+
+.q
