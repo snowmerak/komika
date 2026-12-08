@@ -2,6 +2,7 @@ import "merak-protocol-design-system/style.css";
 import "./style.css";
 import { ComicService } from "../bindings/komika";
 import type {
+  BatchTranslationStatus,
   Comic,
   DesktopIntegrationStatus,
   LibrarySettings,
@@ -95,6 +96,7 @@ interface AppState {
   translationPeekOriginal: boolean;
   translationAvailableModels: string[];
   translationModelsLoading: boolean;
+  batchTranslation: BatchTranslationStatus | null;
 }
 
 const DIRECTION_KEY = "komika.readingDirection";
@@ -105,6 +107,7 @@ const DEFAULT_LIBRARY: LibraryState = {
 };
 const DEFAULT_TRANSLATION_SETTINGS: TranslationSettings = {
   enabled: false,
+  autoTranslate: false,
   endpoint: "http://macstudio:1234/v1",
   model: "qwen4-35b-a3b-uncensored",
   apiKey: "",
@@ -140,6 +143,7 @@ const state: AppState = {
   translationPeekOriginal: false,
   translationAvailableModels: [],
   translationModelsLoading: false,
+  batchTranslation: null,
   toolbarCollapsed: (() => {
     try {
       return localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === "1";
@@ -173,12 +177,14 @@ interface TranslationJob {
   pageIndex: number;
   priority: TranslationQueuePriority;
   force: boolean;
+  manual: boolean;
 }
 
 const pageTranslations = new Map<number, PageTranslation>();
 const pageTranslationStatus = new Map<number, TranslationStatus>();
 const pageTranslationErrors = new Map<number, string>();
 const translationOverlayUpdaters = new Map<number, Set<() => void>>();
+const cachedTranslationLookups = new Set<number>();
 const translationQueue: TranslationJob[] = [];
 let translationActiveJob: TranslationJob | null = null;
 let translationComicGeneration = 0;
@@ -594,6 +600,7 @@ function clearClientTranslations(): void {
   pageTranslations.clear();
   pageTranslationStatus.clear();
   pageTranslationErrors.clear();
+  cachedTranslationLookups.clear();
   translationOverlayUpdaters.clear();
 }
 
@@ -648,77 +655,95 @@ function currentPrefetchTargetIndices(visible: ReadonlyArray<number>): number[] 
 }
 
 function updateToolbarTranslationStatus(): void {
+  const showEnabled = state.translationSettings.enabled;
+  const autoEnabled = state.translationSettings.autoTranslate;
+  const visible = visibleTranslatablePageIndices();
   const statusEl = document.querySelector(".reader__translation-status");
   if (statusEl instanceof HTMLElement) {
     statusEl.classList.remove("reader__translation-status--error");
-    if (!state.translationSettings.enabled) {
+    if (!showEnabled && !autoEnabled) {
       statusEl.textContent = "";
+    } else if (visible.length === 0) {
+      statusEl.textContent = "N/A";
     } else {
-      const visible = visibleTranslatablePageIndices();
-      if (visible.length === 0) {
-        statusEl.textContent = "N/A";
-      } else {
-        let loading = 0;
-        let errors = 0;
-        let bubbles = 0;
-        let done = 0;
-        for (const idx of visible) {
-          const st = pageTranslationStatus.get(idx) ?? "idle";
-          if (st === "loading") loading += 1;
-          else if (st === "error") errors += 1;
-          else if (st === "done") {
-            done += 1;
-            bubbles += pageTranslations.get(idx)?.bubbles?.length ?? 0;
-          }
+      let loading = 0;
+      let errors = 0;
+      let bubbles = 0;
+      let done = 0;
+      for (const idx of visible) {
+        const st = pageTranslationStatus.get(idx) ?? "idle";
+        if (st === "loading") loading += 1;
+        else if (st === "error") errors += 1;
+        else if (st === "done") {
+          done += 1;
+          bubbles += pageTranslations.get(idx)?.bubbles?.length ?? 0;
         }
-        const prefetch = currentPrefetchTargetIndices(visible);
-        let prefetchedDone = 0;
-        let prefetchBusy = false;
-        for (const idx of prefetch) {
-          const st = pageTranslationStatus.get(idx) ?? "idle";
-          if (st === "done") prefetchedDone += 1;
-          else if (st === "loading") prefetchBusy = true;
-        }
-        if (translationActiveJob?.priority === "prefetch" || translationQueue.some((j) => j.priority === "prefetch")) {
-          prefetchBusy = true;
-        }
-        if (loading > 0) {
-          statusEl.textContent = "Translating…";
-        } else if (errors > 0 && done === 0) {
-          statusEl.textContent = "Error";
-          statusEl.classList.add("reader__translation-status--error");
-        } else if (done > 0) {
-          const base = `${bubbles} box${bubbles === 1 ? "" : "es"}`;
-          if (prefetch.length > 0 && (prefetchBusy || prefetchedDone > 0)) {
-            statusEl.textContent = `${base} · +${prefetchedDone}/${prefetch.length}`;
-          } else {
-            statusEl.textContent = base;
-          }
+      }
+      const prefetch = autoEnabled ? currentPrefetchTargetIndices(visible) : [];
+      let prefetchedDone = 0;
+      let prefetchBusy = false;
+      for (const idx of prefetch) {
+        const st = pageTranslationStatus.get(idx) ?? "idle";
+        if (st === "done") prefetchedDone += 1;
+        else if (st === "loading") prefetchBusy = true;
+      }
+      if (
+        autoEnabled &&
+        (translationActiveJob?.priority === "prefetch" ||
+          translationQueue.some((j) => j.priority === "prefetch"))
+      ) {
+        prefetchBusy = true;
+      }
+      if (loading > 0) {
+        statusEl.textContent = "Translating…";
+      } else if (errors > 0 && done === 0) {
+        statusEl.textContent = "Error";
+        statusEl.classList.add("reader__translation-status--error");
+      } else if (done > 0) {
+        const base = `${bubbles} box${bubbles === 1 ? "" : "es"}`;
+        if (autoEnabled && prefetch.length > 0 && (prefetchBusy || prefetchedDone > 0)) {
+          statusEl.textContent = `${base} · +${prefetchedDone}/${prefetch.length}`;
         } else {
-          statusEl.textContent = "Ready";
+          statusEl.textContent = base;
         }
+      } else {
+        statusEl.textContent = autoEnabled ? "Ready" : "Uncached";
       }
     }
   }
 
   const toggleBtn = document.querySelector(".reader__translate-toggle");
   if (toggleBtn instanceof HTMLButtonElement) {
-    toggleBtn.classList.toggle("mp-button--primary", state.translationSettings.enabled);
-    toggleBtn.classList.toggle("mp-button--secondary", !state.translationSettings.enabled);
-    toggleBtn.setAttribute("aria-pressed", String(state.translationSettings.enabled));
-    toggleBtn.textContent = state.translationSettings.enabled ? "Translate ON" : "Translate";
+    toggleBtn.classList.toggle("mp-button--primary", showEnabled);
+    toggleBtn.classList.toggle("mp-button--secondary", !showEnabled);
+    toggleBtn.setAttribute("aria-pressed", String(showEnabled));
+    toggleBtn.textContent = showEnabled ? "Show ON" : "Show";
+  }
+
+  const autoBtn = document.querySelector(".reader__translate-auto-toggle");
+  if (autoBtn instanceof HTMLButtonElement) {
+    autoBtn.classList.toggle("mp-button--primary", autoEnabled);
+    autoBtn.classList.toggle("mp-button--secondary", !autoEnabled);
+    autoBtn.setAttribute("aria-pressed", String(autoEnabled));
+    autoBtn.textContent = autoEnabled ? "Auto ON" : "Auto";
   }
 
   const retranslateBtn = document.querySelector(".reader__retranslate-btn");
   if (retranslateBtn instanceof HTMLButtonElement) {
-    retranslateBtn.hidden = !state.translationSettings.enabled;
+    retranslateBtn.hidden = !showEnabled;
+    if (showEnabled) {
+      const allDone =
+        visible.length > 0 && visible.every((idx) => pageTranslationStatus.get(idx) === "done");
+      retranslateBtn.textContent = allDone ? "Re-translate" : "Translate";
+    }
   }
 }
 
 function enqueueTranslationJob(
   pageIndex: number,
   priority: TranslationQueuePriority,
-  force = false
+  force = false,
+  manual = false
 ): void {
   const comic = state.comic;
   if (!comic || !comic.pages || pageIndex < 0 || pageIndex >= comic.pageCount) return;
@@ -729,6 +754,7 @@ function enqueueTranslationJob(
   }
 
   if (translationActiveJob?.pageIndex === pageIndex) {
+    if (manual) translationActiveJob.manual = true;
     if (priority === "visible") {
       translationActiveJob.priority = "visible";
       if (pageTranslationStatus.get(pageIndex) !== "loading") {
@@ -743,8 +769,9 @@ function enqueueTranslationJob(
   if (queued) {
     if (priority === "visible") queued.priority = "visible";
     if (force) queued.force = true;
+    if (manual) queued.manual = true;
   } else {
-    translationQueue.push({ pageIndex, priority, force });
+    translationQueue.push({ pageIndex, priority, force, manual });
   }
 
   if (priority === "visible" && pageTranslationStatus.get(pageIndex) !== "loading") {
@@ -760,7 +787,7 @@ async function pumpTranslationQueue(): Promise<void> {
   if (translationActiveJob !== null) return;
 
   while (true) {
-    if (!state.translationSettings.enabled || !state.comic) {
+    if (!state.comic) {
       translationQueue.length = 0;
       updateToolbarTranslationStatus();
       return;
@@ -774,6 +801,10 @@ async function pumpTranslationQueue(): Promise<void> {
 
     const [job] = translationQueue.splice(nextIdx, 1);
     if (!job) continue;
+
+    if (!state.translationSettings.autoTranslate && !job.manual) {
+      continue;
+    }
 
     if (!job.force && pageTranslationStatus.get(job.pageIndex) === "done") {
       continue;
@@ -815,7 +846,7 @@ async function pumpTranslationQueue(): Promise<void> {
         pageTranslationStatus.set(job.pageIndex, "error");
         pageTranslationErrors.set(job.pageIndex, msg);
         notifyTranslationOverlays(job.pageIndex);
-        if (job.force) {
+        if (job.force || job.manual) {
           showToast(`Translation failed: ${msg}`);
         }
       }
@@ -828,33 +859,98 @@ async function pumpTranslationQueue(): Promise<void> {
   }
 }
 
+async function hydrateCachedTranslationsForVisiblePages(): Promise<void> {
+  if (!state.comic || !state.translationSettings.enabled) return;
+  const gen = translationComicGeneration;
+  const visible = visibleTranslatablePageIndices();
+  if (visible.length === 0) return;
+
+  await Promise.all(
+    visible.map(async (idx) => {
+      const status = pageTranslationStatus.get(idx) ?? "idle";
+      if (status === "done" || status === "loading" || cachedTranslationLookups.has(idx)) {
+        return;
+      }
+      cachedTranslationLookups.add(idx);
+      try {
+        const res = await ComicService.GetCachedPageTranslation(idx);
+        if (gen !== translationComicGeneration) return;
+        if (res) {
+          pageTranslations.set(idx, res);
+          pageTranslationStatus.set(idx, "done");
+          pageTranslationErrors.delete(idx);
+          notifyTranslationOverlays(idx);
+        }
+      } catch {
+        // Ignore transient cache lookup errors; explicit translate remains available.
+      } finally {
+        if (gen === translationComicGeneration) {
+          cachedTranslationLookups.delete(idx);
+        }
+      }
+    })
+  );
+  if (gen === translationComicGeneration) {
+    updateToolbarTranslationStatus();
+  }
+}
+
 function scheduleTranslationsForCurrentView(forceVisible = false): void {
-  if (!state.translationSettings.enabled || !state.comic) {
+  if (!state.comic) {
     translationQueue.length = 0;
     updateToolbarTranslationStatus();
     return;
   }
 
+  if (state.translationSettings.enabled && (!state.translationSettings.autoTranslate || !forceVisible)) {
+    void hydrateCachedTranslationsForVisiblePages();
+  }
+
+  if (!state.translationSettings.autoTranslate && !forceVisible) {
+    for (let i = translationQueue.length - 1; i >= 0; i--) {
+      if (!translationQueue[i]!.manual) {
+        translationQueue.splice(i, 1);
+      }
+    }
+    if (translationActiveJob && !translationActiveJob.manual) {
+      const keep = new Set<number>(translationQueue.filter((j) => j.manual).map((j) => j.pageIndex));
+      void ComicService.PruneTranslationFlights([...keep]).catch(() => {});
+    }
+    updateToolbarTranslationStatus();
+    return;
+  }
+
   const visible = visibleTranslatablePageIndices();
-  const prefetch = currentPrefetchTargetIndices(visible);
+  const prefetch = state.translationSettings.autoTranslate ? currentPrefetchTargetIndices(visible) : [];
   const keepSet = new Set<number>([...visible, ...prefetch]);
+  for (const j of translationQueue) {
+    if (j.manual) keepSet.add(j.pageIndex);
+  }
+  if (translationActiveJob?.manual) {
+    keepSet.add(translationActiveJob.pageIndex);
+  }
 
   for (let i = translationQueue.length - 1; i >= 0; i--) {
     const queued = translationQueue[i]!;
-    if (!keepSet.has(queued.pageIndex) && !queued.force) {
+    if (!keepSet.has(queued.pageIndex) && !queued.force && !queued.manual) {
       translationQueue.splice(i, 1);
     }
   }
 
-  if (translationActiveJob && !keepSet.has(translationActiveJob.pageIndex) && !translationActiveJob.force) {
+  if (
+    translationActiveJob &&
+    !keepSet.has(translationActiveJob.pageIndex) &&
+    !translationActiveJob.force &&
+    !translationActiveJob.manual
+  ) {
     void ComicService.PruneTranslationFlights([...keepSet]).catch(() => {});
   }
 
   for (const idx of visible) {
-    enqueueTranslationJob(idx, "visible", forceVisible);
+    enqueueTranslationJob(idx, "visible", forceVisible, forceVisible);
   }
   for (const idx of prefetch) {
-    enqueueTranslationJob(idx, "prefetch", false);
+    enqueueTranslationJob(idx, "prefetch", false, false);
   }
   updateToolbarTranslationStatus();
 }
@@ -872,9 +968,12 @@ async function toggleTranslationEnabled(): Promise<void> {
   notifyAllTranslationOverlays();
   if (next.enabled) {
     scheduleTranslationsForCurrentView(false);
-  } else {
-    translationQueue.length = 0;
-    void ComicService.PruneTranslationFlights([]).catch(() => {});
+  } else if (!next.autoTranslate) {
+    for (let i = translationQueue.length - 1; i >= 0; i--) {
+      if (!translationQueue[i]!.manual) {
+        translationQueue.splice(i, 1);
+      }
+    }
   }
   try {
     const saved = await ComicService.UpdateTranslationSettings(next);
@@ -887,14 +986,52 @@ async function toggleTranslationEnabled(): Promise<void> {
   }
 }
 
+async function toggleAutoTranslateEnabled(): Promise<void> {
+  const next: TranslationSettings = {
+    ...state.translationSettings,
+    autoTranslate: !state.translationSettings.autoTranslate,
+  };
+  state.translationSettings = next;
+  updateToolbarTranslationStatus();
+  if (next.autoTranslate) {
+    scheduleTranslationsForCurrentView(false);
+  } else {
+    for (let i = translationQueue.length - 1; i >= 0; i--) {
+      if (!translationQueue[i]!.manual) {
+        translationQueue.splice(i, 1);
+      }
+    }
+    const keep = new Set<number>(translationQueue.filter((j) => j.manual).map((j) => j.pageIndex));
+    if (translationActiveJob?.manual) {
+      keep.add(translationActiveJob.pageIndex);
+    }
+    if (translationActiveJob && !translationActiveJob.manual) {
+      void ComicService.PruneTranslationFlights([...keep]).catch(() => {});
+    }
+  }
+  try {
+    const saved = await ComicService.UpdateTranslationSettings(next);
+    if (saved) {
+      state.translationSettings = saved;
+      updateToolbarTranslationStatus();
+    }
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
 function retranslateVisiblePages(): void {
-  if (!state.translationSettings.enabled) return;
+  if (!state.comic || !state.translationSettings.enabled) return;
   const visible = visibleTranslatablePageIndices();
   if (visible.length === 0) {
     showToast("Current page is not a translatable still image", "info");
     return;
   }
-  scheduleTranslationsForCurrentView(true);
+  for (const idx of visible) {
+    const force = pageTranslationStatus.get(idx) === "done";
+    enqueueTranslationJob(idx, "visible", force, true);
+  }
+  updateToolbarTranslationStatus();
 }
 
 function attachImageTranslationOverlay(
@@ -1128,14 +1265,17 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
 
   const hint = document.createElement("p");
   hint.className = "reader__translation-hint";
-  hint.textContent = "Shortcuts: O toggles translation, hold P to peek original image.";
+  hint.textContent =
+    "Shortcuts: O toggles translation, Shift+O translates all pages, hold P to peek original image.";
 
   const cacheRow = document.createElement("div");
   cacheRow.className = "reader__translation-cache-row";
   const cacheStatsLabel = document.createElement("span");
   cacheStatsLabel.className = "reader__translation-hint";
+  cacheStatsLabel.dataset.translationCacheStats = "1";
   cacheStatsLabel.textContent = "Cached pages: loading…";
   const formatCacheBytes = (bytes: number): string => {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
     return `${Math.round(bytes / 1024)} KB`;
   };
@@ -1157,6 +1297,7 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
         pageTranslations.clear();
         pageTranslationStatus.clear();
         pageTranslationErrors.clear();
+        cachedTranslationLookups.clear();
         notifyAllTranslationOverlays();
         cacheStatsLabel.textContent = "Cached pages: 0 (0 KB)";
         showToast("Translation cache cleared", "success");
@@ -1166,6 +1307,11 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
     })();
   });
   cacheRow.append(cacheStatsLabel, clearCacheBtn);
+
+  const batchRow = document.createElement("div");
+  batchRow.className = "reader__translation-batch";
+  batchRow.dataset.translationBatch = "reader";
+  populateReaderBatchRow(batchRow, state.batchTranslation);
 
   const actions = document.createElement("div");
   actions.className = "reader__translation-panel-actions";
@@ -1186,6 +1332,7 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
       const parsedAhead = Number.parseInt(prefetchInput.value, 10);
       const candidate: TranslationSettings = {
         enabled: state.translationSettings.enabled,
+        autoTranslate: state.translationSettings.autoTranslate,
         endpoint: endpointInput.value,
         model: modelInput.value,
         apiKey: apiKeyInput.value,
@@ -1206,12 +1353,13 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
             pageTranslations.clear();
             pageTranslationStatus.clear();
             pageTranslationErrors.clear();
+            cachedTranslationLookups.clear();
           }
         }
         state.translationSettingsOpen = false;
         syncTranslationPanelInReader(reader);
         notifyAllTranslationOverlays();
-        if (state.translationSettings.enabled) {
+        if (state.translationSettings.enabled || state.translationSettings.autoTranslate) {
           scheduleTranslationsForCurrentView(false);
         }
         showToast("Translation settings saved", "success");
@@ -1230,6 +1378,7 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
     prefetchField,
     hint,
     cacheRow,
+    batchRow,
     actions
   );
   card.append(form);
@@ -3388,6 +3537,7 @@ function renderLibrary(): HTMLElement {
     makeButton("Open archive", "mp-button--primary", () => void handleOpenArchive()),
     makeButton("Open folder", "mp-button--secondary", () => void handleOpenFolder()),
     makeButton("Open media", "mp-button--secondary", () => void handleOpenMedia()),
+    makeButton("Translate archives", "mp-button--secondary", () => void handleTranslateArchiveDialog()),
     makeButton(
       state.historySettingsOpen ? "Hide history settings" : "History settings",
       "mp-button--ghost",
@@ -3403,6 +3553,14 @@ function renderLibrary(): HTMLElement {
   );
   header.append(titleBlock, actions);
   view.append(header);
+
+  if (state.batchTranslation && state.batchTranslation.jobId > 0) {
+    const batchBar = document.createElement("section");
+    batchBar.className = "mp-card translation-batch-bar";
+    batchBar.dataset.translationBatch = "library";
+    populateLibraryBatchBar(batchBar, state.batchTranslation);
+    view.append(batchBar);
+  }
 
   if (state.historySettingsOpen) {
     view.append(renderHistorySettings());
@@ -3486,6 +3644,12 @@ function renderLibrary(): HTMLElement {
     const bulk = document.createElement("div");
     bulk.className = "recent-section__bulk mp-button-row";
     bulk.append(
+      makeButton(
+        "Translate selected",
+        "mp-button--secondary mp-button--sm",
+        () => void handleTranslateSelectedRecents(),
+        { disabled: state.selectedRecentPaths.size === 0 }
+      ),
       makeButton(
         "Remove selected",
         "mp-button--secondary mp-button--sm",
@@ -4097,19 +4261,28 @@ function renderReader(): HTMLElement {
   translationGroup.className = "reader__translation-group";
 
   const translateBtn = makeButton(
-    state.translationSettings.enabled ? "Translate ON" : "Translate",
+    state.translationSettings.enabled ? "Show ON" : "Show",
     `${state.translationSettings.enabled ? "mp-button--primary" : "mp-button--secondary"} mp-button--sm reader__translate-toggle`,
     () => void toggleTranslationEnabled(),
-    { aria: "Toggle manga translation (O)" }
+    { aria: "Toggle translation overlay (O)" }
   );
   translateBtn.setAttribute("aria-pressed", String(state.translationSettings.enabled));
-  translateBtn.title = "Toggle manga translation (O) • Hold P to peek original";
+  translateBtn.title = "Show or hide translation overlay (O) • Hold P to peek original";
+
+  const autoTranslateBtn = makeButton(
+    state.translationSettings.autoTranslate ? "Auto ON" : "Auto",
+    `${state.translationSettings.autoTranslate ? "mp-button--primary" : "mp-button--secondary"} mp-button--sm reader__translate-auto-toggle`,
+    () => void toggleAutoTranslateEnabled(),
+    { aria: "Toggle automatic VLM translation" }
+  );
+  autoTranslateBtn.setAttribute("aria-pressed", String(state.translationSettings.autoTranslate));
+  autoTranslateBtn.title = "Automatically call VLM for uncached visible and upcoming pages";
 
   const retranslateBtn = makeButton(
-    "Re-translate",
+    "Translate",
     "mp-button--ghost mp-button--sm reader__retranslate-btn",
     () => retranslateVisiblePages(),
-    { aria: "Re-translate current page" }
+    { aria: "Translate or re-translate current page" }
   );
   retranslateBtn.hidden = !state.translationSettings.enabled;
 
@@ -4132,7 +4305,7 @@ function renderReader(): HTMLElement {
   const translationStatus = document.createElement("span");
   translationStatus.className = "reader__translation-status";
 
-  translationGroup.append(translateBtn, retranslateBtn, translateSettingsBtn, translationStatus);
+  translationGroup.append(translateBtn, autoTranslateBtn, retranslateBtn, translateSettingsBtn, translationStatus);
 
   controls.append(
     prev,
@@ -4317,7 +4490,7 @@ function mountSingleReader(
       if (mountedMedia === media) mountedMedia = null;
       attached.cleanup();
     };
-    if (state.translationSettings.enabled) {
+    if (state.translationSettings.enabled || state.translationSettings.autoTranslate) {
       scheduleTranslationsForCurrentView(false);
     }
     updateToolbarTranslationStatus();
@@ -4812,7 +4985,7 @@ function mountWebtoonReader(stage: HTMLElement, comic: Comic, generation: number
     if (stableTimer != null) window.clearTimeout(stableTimer);
     stableTimer = window.setTimeout(() => {
       queueProgress(index);
-      if (state.translationSettings.enabled) {
+      if (state.translationSettings.enabled || state.translationSettings.autoTranslate) {
         scheduleTranslationsForCurrentView(false);
       }
       updateToolbarTranslationStatus();
@@ -5151,7 +5324,16 @@ function onKeyDown(e: KeyboardEvent): void {
     }
     return;
   }
-  if (key === "o") {
+  if (key === "o" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.shiftKey) {
+      e.preventDefault();
+      if (state.comic) {
+        void handleTranslateActiveComic();
+      } else {
+        void handleTranslateArchiveDialog();
+      }
+      return;
+    }
     if (state.comic) {
       e.preventDefault();
       void toggleTranslationEnabled();
@@ -5288,6 +5470,308 @@ function onKeyUp(e: KeyboardEvent): void {
   }
 }
 
+function formatBatchTranslationSummary(st: BatchTranslationStatus): string {
+  const title = st.title || "archive";
+  const queuedCount = st.queue?.length ?? 0;
+  const detail = `${st.cachedHits} cached, ${st.translated} new${
+    st.skipped > 0 ? `, ${st.skipped} skipped` : ""
+  }${st.failed > 0 ? `, ${st.failed} failed` : ""}`;
+  const jobPrefix =
+    st.totalJobs > 1 ? `[${Math.min(st.completedJobs + 1, st.totalJobs)}/${st.totalJobs}] ` : "";
+  const queueSuffix = queuedCount > 0 ? ` · ${queuedCount} queued` : "";
+  if (st.running) {
+    return `${jobPrefix}Translating "${title}": ${st.completed}/${st.total} (${detail})${queueSuffix}`;
+  }
+  if (st.canceled) {
+    return `Batch translation canceled (${st.completed}/${st.total}: ${detail})`;
+  }
+  const doneJobsSuffix = st.totalJobs > 1 ? ` (${st.completedJobs}/${st.totalJobs} works)` : "";
+  return `Batch translation finished${doneJobsSuffix} (${st.completed}/${st.total}: ${detail})`;
+}
+
+function populateReaderBatchRow(container: HTMLElement, st: BatchTranslationStatus | null): void {
+  container.replaceChildren();
+  const textCol = document.createElement("div");
+  textCol.className = "reader__translation-batch-text";
+  const summary = document.createElement("span");
+  summary.className = "reader__translation-hint";
+  summary.textContent =
+    st && st.jobId > 0
+      ? formatBatchTranslationSummary(st)
+      : "Pre-translate and disk-cache every page in the current comic (Shift+O).";
+  textCol.append(summary);
+  if (st && st.lastError) {
+    const errLine = document.createElement("span");
+    errLine.className = "reader__translation-hint reader__translation-batch-err";
+    errLine.textContent = st.lastError;
+    textCol.append(errLine);
+  }
+  const btnWrap = document.createElement("div");
+  btnWrap.className = "reader__translation-batch-actions";
+  const queued = st?.queue ?? [];
+  if (st && st.running) {
+    if (
+      state.comic &&
+      st.title !== state.comic.title &&
+      !queued.some((item) => item.title === state.comic?.title)
+    ) {
+      btnWrap.append(
+        makeButton("Queue this comic", "mp-button--secondary mp-button--sm", () =>
+          void handleTranslateActiveComic()
+        )
+      );
+    }
+    if (queued.length > 0) {
+      btnWrap.append(
+        makeButton("Skip current", "mp-button--ghost mp-button--sm", () =>
+          void handleSkipBatchTranslation()
+        )
+      );
+    }
+    btnWrap.append(
+      makeButton("Cancel batch", "mp-button--secondary mp-button--sm", () =>
+        void handleCancelBatchTranslation()
+      )
+    );
+  } else {
+    btnWrap.append(
+      makeButton("Translate all pages", "mp-button--secondary mp-button--sm", () =>
+        void handleTranslateActiveComic()
+      )
+    );
+  }
+  container.append(textCol, btnWrap);
+}
+
+function populateLibraryBatchBar(container: HTMLElement, st: BatchTranslationStatus): void {
+  container.replaceChildren();
+  const topRow = document.createElement("div");
+  topRow.className = "translation-batch-bar__row";
+
+  const info = document.createElement("div");
+  info.className = "translation-batch-bar__info";
+  const summary = document.createElement("strong");
+  summary.className = "translation-batch-bar__title";
+  summary.textContent = formatBatchTranslationSummary(st);
+  info.append(summary);
+  if (st.lastError) {
+    const errLine = document.createElement("p");
+    errLine.className = "reader__translation-hint reader__translation-batch-err";
+    errLine.textContent = st.lastError;
+    info.append(errLine);
+  }
+
+  const actionGroup = document.createElement("div");
+  actionGroup.className = "translation-batch-bar__actions mp-button-row";
+  const queued = st.queue ?? [];
+  if (st.running) {
+    if (queued.length > 0) {
+      actionGroup.append(
+        makeButton("Skip current", "mp-button--ghost mp-button--sm", () =>
+          void handleSkipBatchTranslation()
+        )
+      );
+    }
+    actionGroup.append(
+      makeButton(
+        queued.length > 0 ? "Cancel all" : "Cancel",
+        "mp-button--secondary mp-button--sm",
+        () => void handleCancelBatchTranslation()
+      )
+    );
+  } else {
+    actionGroup.append(
+      makeButton("Dismiss", "mp-button--ghost mp-button--sm", () => {
+        state.batchTranslation = null;
+        render();
+      })
+    );
+  }
+
+  topRow.append(info, actionGroup);
+  container.append(topRow);
+
+  const meter = document.createElement("div");
+  meter.className = "translation-batch-bar__meter";
+  const fill = document.createElement("div");
+  fill.className = "translation-batch-bar__fill";
+  const pct = st.total > 0 ? Math.min(100, Math.round((st.completed / st.total) * 100)) : 0;
+  fill.style.width = `${pct}%`;
+  meter.append(fill);
+  container.append(meter);
+
+  if (st.running && queued.length > 0) {
+    const queueList = document.createElement("div");
+    queueList.className = "translation-batch-bar__queue";
+    queued.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "translation-batch-bar__queue-item";
+      const label = document.createElement("span");
+      label.className = "reader__translation-hint";
+      label.textContent = `${idx + 1}. ${item.title || item.path}`;
+      const removeBtn = makeButton("Remove", "mp-button--ghost mp-button--sm", () =>
+        void handleRemoveQueuedBatchItem(item.path)
+      );
+      row.append(label, removeBtn);
+      queueList.append(row);
+    });
+    container.append(queueList);
+  }
+}
+
+function updateBatchTranslationDom(): void {
+  const st = state.batchTranslation;
+  const readerBatch = appRoot.querySelector('[data-translation-batch="reader"]');
+  if (readerBatch instanceof HTMLElement) {
+    populateReaderBatchRow(readerBatch, st);
+  }
+  const libraryBatch = appRoot.querySelector('[data-translation-batch="library"]');
+  if (libraryBatch instanceof HTMLElement && st && st.jobId > 0) {
+    populateLibraryBatchBar(libraryBatch, st);
+  } else if (!state.comic && st && st.jobId > 0) {
+    render();
+  }
+}
+
+function refreshTranslationCacheStatsLabels(): void {
+  const labels = appRoot.querySelectorAll("[data-translation-cache-stats]");
+  if (labels.length === 0) return;
+  const formatBytes = (bytes: number): string => {
+    if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.round(bytes / 1024)} KB`;
+  };
+  void ComicService.GetTranslationCacheStats()
+    .then((stats) => {
+      if (!stats) return;
+      for (const node of Array.from(labels)) {
+        if (node instanceof HTMLElement) {
+          node.textContent = `Cached pages: ${stats.entries} (${formatBytes(stats.bytes)})`;
+        }
+      }
+    })
+    .catch(() => {});
+}
+
+async function handleTranslateArchiveDialog(): Promise<void> {
+  clearToast();
+  try {
+    const wasRunning = Boolean(state.batchTranslation?.running);
+    const st = await ComicService.StartArchiveTranslationDialog();
+    if (!st) return;
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+    const qLen = st.queue?.length ?? 0;
+    showToast(
+      wasRunning
+        ? `Added to translation queue (${qLen} waiting)`
+        : qLen > 0
+          ? `Started batch translation (${1 + qLen} archives queued)`
+          : `Started batch translation: ${st.title || "archive"}`,
+      "success"
+    );
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
+async function handleTranslateSelectedRecents(): Promise<void> {
+  const paths = Array.from(state.selectedRecentPaths);
+  if (paths.length === 0) {
+    showToast("Select at least one work", "info");
+    return;
+  }
+  const ok = await handleEnqueueArchivePaths(paths);
+  if (ok) {
+    state.selectedRecentPaths.clear();
+    render();
+  }
+}
+
+async function handleEnqueueArchivePaths(paths: string[]): Promise<boolean> {
+  clearToast();
+  try {
+    const wasRunning = Boolean(state.batchTranslation?.running);
+    const st = await ComicService.EnqueueArchiveTranslations(paths);
+    if (!st) return false;
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+    const qLen = st.queue?.length ?? 0;
+    showToast(
+      wasRunning
+        ? `Queued for batch translation (${qLen} waiting)`
+        : qLen > 0
+          ? `Started batch translation (${1 + qLen} works queued)`
+          : `Started batch translation: ${st.title || "archive"}`,
+      "success"
+    );
+    return true;
+  } catch (err) {
+    showToast(errMessage(err));
+    return false;
+  }
+}
+
+async function handleTranslateActiveComic(): Promise<void> {
+  clearToast();
+  try {
+    const wasRunning = Boolean(state.batchTranslation?.running);
+    const st = await ComicService.StartActiveComicTranslation();
+    if (!st) return;
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+    showToast(
+      wasRunning
+        ? `Queued "${state.comic?.title || "current comic"}" for translation`
+        : `Translating all pages: ${st.title || "current comic"}`,
+      "success"
+    );
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
+async function handleRemoveQueuedBatchItem(path: string): Promise<void> {
+  try {
+    const st = await ComicService.RemoveQueuedArchiveTranslation(path);
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
+async function handleSkipBatchTranslation(): Promise<void> {
+  try {
+    const st = await ComicService.SkipCurrentBatchTranslation();
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
+async function handleCancelBatchTranslation(): Promise<void> {
+  try {
+    const st = await ComicService.CancelBatchTranslation();
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
+async function refreshBatchTranslationStatus(): Promise<void> {
+  try {
+    const st = await ComicService.GetBatchTranslationStatus();
+    if (st && st.jobId > 0) {
+      state.batchTranslation = st;
+    }
+  } catch {
+    // ignore if unavailable
+  }
+}
+
 async function refreshTranslationSettings(): Promise<void> {
   try {
     const cfg = await ComicService.GetTranslationSettings();
@@ -5307,13 +5791,25 @@ async function boot(): Promise<void> {
   Events.On("files-dropped", (event: { data?: { files?: string[] } }) => {
     const files = event?.data?.files ?? [];
     if (files.length === 0) return;
-    if (files.length !== 1) {
-      showToast("Drop exactly one file or folder", "info");
+    if (files.length > 1) {
+      void handleEnqueueArchivePaths(files);
       return;
     }
     void handleOpenPath(files[0]);
   });
-  await Promise.all([refreshLibrary(), refreshTranslationSettings()]);
+  Events.On("translation-batch-progress", (event: { data?: BatchTranslationStatus }) => {
+    const st = event?.data;
+    if (!st) return;
+    state.batchTranslation = st;
+    updateBatchTranslationDom();
+    if (!st.running || st.completed % 5 === 0) {
+      refreshTranslationCacheStatsLabels();
+    }
+    if (state.comic && state.translationSettings.enabled && (st.completed > 0 || !st.running)) {
+      void hydrateCachedTranslationsForVisiblePages();
+    }
+  });
+  await Promise.all([refreshLibrary(), refreshTranslationSettings(), refreshBatchTranslationStatus()]);
   void refreshDesktopIntegration();
   const pending = await ComicService.ConsumePendingOpenPath();
   if (pending) void handleOpenPath(pending);

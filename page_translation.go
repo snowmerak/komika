@@ -285,6 +285,74 @@ func (s *ComicService) ListTranslationModels(endpoint string, apiKey string) (*T
 	return &TranslationModelsResult{Models: models}, nil
 }
 
+// GetCachedPageTranslation returns a memory- or disk-cached page translation without invoking the VLM.
+func (s *ComicService) GetCachedPageTranslation(index int) (*PageTranslation, error) {
+	store, err := s.ensureTranslationStore()
+	if err != nil {
+		return nil, err
+	}
+
+	slot, err := s.acquireSourceLease()
+	if err != nil {
+		return nil, err
+	}
+	defer s.releaseSourceLease(slot)
+
+	if index < 0 || index >= slot.source.PageCount() {
+		return nil, errPageOutOfRange
+	}
+	desc := slot.source.PageDescriptor(index)
+	mime := strings.ToLower(strings.TrimSpace(desc.Mime))
+	if !strings.HasPrefix(mime, "image/") || mime == "image/gif" {
+		return nil, nil
+	}
+
+	cfg := store.Get()
+	cfgKey := translationConfigKey(cfg)
+	key := translationCacheKey{
+		generation: slot.generation,
+		pageIndex:  index,
+		configKey:  cfgKey,
+	}
+
+	s.mu.Lock()
+	if s.active == nil || s.active.generation != slot.generation {
+		s.mu.Unlock()
+		return nil, errNoActiveComic
+	}
+	if cached := s.translationCache[key]; cached != nil {
+		out := clonePageTranslation(cached)
+		s.mu.Unlock()
+		return out, nil
+	}
+	diskCache := s.translationDiskCache
+	s.mu.Unlock()
+
+	if diskCache == nil {
+		return nil, nil
+	}
+	ps, err := slot.source.StreamPage(index)
+	if err != nil {
+		return nil, err
+	}
+	imgHash, hashErr := hashPageStream(ps)
+	if hashErr != nil || imgHash == "" {
+		return nil, nil
+	}
+	diskKey := translationDiskKey(imgHash, cfgKey)
+	cached, ok := diskCache.Get(diskKey, index)
+	if !ok || cached == nil {
+		return nil, nil
+	}
+
+	s.mu.Lock()
+	if s.active != nil && s.active.generation == slot.generation {
+		s.translationCache[key] = clonePageTranslation(cached)
+	}
+	s.mu.Unlock()
+	return clonePageTranslation(cached), nil
+}
+
 // TranslatePage detects speech bubbles, transcribes original text, and translates a still image page.
 func (s *ComicService) TranslatePage(index int, force bool) (*PageTranslation, error) {
 	store, err := s.ensureTranslationStore()
@@ -394,13 +462,46 @@ func (s *ComicService) executePageTranslation(
 		return nil, err
 	}
 
+	out, _, err := translateStreamWithDecoder(
+		ctx,
+		sem,
+		client,
+		diskCache,
+		ps,
+		pageIndex,
+		cfg,
+		cfgKey,
+		force,
+		func() (image.Image, error) {
+			return s.decodeUpscalePage(slot, pageIndex, ps)
+		},
+	)
+	return out, err
+}
+
+func translateStreamWithDecoder(
+	ctx context.Context,
+	sem chan struct{},
+	client *http.Client,
+	diskCache *TranslationDiskCache,
+	ps pageStream,
+	pageIndex int,
+	cfg TranslationSettings,
+	cfgKey string,
+	force bool,
+	decodeFn func() (image.Image, error),
+) (*PageTranslation, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+
 	var diskKey string
 	if diskCache != nil {
 		if imgHash, hashErr := hashPageStream(ps); hashErr == nil && imgHash != "" {
 			diskKey = translationDiskKey(imgHash, cfgKey)
 			if !force {
 				if cached, ok := diskCache.Get(diskKey, pageIndex); ok {
-					return cached, nil
+					return cached, true, nil
 				}
 			}
 		}
@@ -410,34 +511,34 @@ func (s *ComicService) executePageTranslation(
 	case sem <- struct{}{}:
 		defer func() { <-sem }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
 	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	img, err := s.decodeUpscalePage(slot, pageIndex, ps)
+	img, err := decodeFn()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	jpegBytes, crop, origBounds, err := prepareTranslationImage(img)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	rawContent, err := callTranslationVLM(ctx, client, cfg, jpegBytes)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	bubbles, err := parseVLMTranslationResponse(rawContent, img, crop, origBounds)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	out := &PageTranslation{
@@ -448,7 +549,7 @@ func (s *ComicService) executePageTranslation(
 	if diskCache != nil && diskKey != "" && ctx.Err() == nil {
 		_ = diskCache.Put(diskKey, out)
 	}
-	return out, nil
+	return out, false, nil
 }
 
 func colorDelta(a, b color.NRGBA) int {

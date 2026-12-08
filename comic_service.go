@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,6 +47,15 @@ type ComicService struct {
 	translationSem       chan struct{}
 	translationCache     map[translationCacheKey]*PageTranslation
 	translationInflight  map[translationCacheKey]*translationFlight
+
+	// Background whole-archive translation queue state.
+	batchMu           sync.Mutex
+	batchNextID       uint64
+	batchStatus       BatchTranslationStatus
+	batchQueue        []BatchQueueItem
+	batchWorkerCancel context.CancelFunc
+	batchItemCancel   context.CancelFunc
+	batchDone         chan struct{}
 
 	// Per-service loopback HTTP for Range media (WebKitGTK cannot use wails://).
 	mediaHTTPBase string

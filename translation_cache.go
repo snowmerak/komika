@@ -16,8 +16,8 @@ import (
 
 const (
 	translationDiskCacheSchemaVersion     = 1
-	defaultMaxTranslationDiskCacheBytes   = 64 << 20 // 64 MiB
-	defaultMaxTranslationDiskCacheEntries = 5000
+	defaultMaxTranslationDiskCacheBytes   = 1 << 30 // 1 GiB
+	defaultMaxTranslationDiskCacheEntries = 100_000
 )
 
 // TranslationCacheStats summarizes persistent disk translation cache usage.
@@ -34,10 +34,19 @@ type cachedDiskTranslation struct {
 
 // TranslationDiskCache persists page translation results on disk keyed by image content hash and VLM config.
 type TranslationDiskCache struct {
-	mu         sync.Mutex
-	dir        string
-	maxBytes   int64
-	maxEntries int
+	mu          sync.Mutex
+	dir         string
+	maxBytes    int64
+	maxEntries  int
+	statsLoaded bool
+	entryCount  int
+	totalBytes  int64
+}
+
+type cachedDiskFile struct {
+	path    string
+	size    int64
+	modTime time.Time
 }
 
 // NewTranslationDiskCache initializes the default cache at ${UserCacheDir}/komika/translation-cache.
@@ -93,7 +102,77 @@ func hashPageStream(ps pageStream) (string, error) {
 }
 
 func (c *TranslationDiskCache) entryPath(diskKey string) string {
+	if len(diskKey) >= 2 && isShardDirName(diskKey[:2]) {
+		return filepath.Join(c.dir, strings.ToLower(diskKey[:2]), diskKey+".json")
+	}
 	return filepath.Join(c.dir, diskKey+".json")
+}
+
+func (c *TranslationDiskCache) legacyEntryPath(diskKey string) string {
+	return filepath.Join(c.dir, diskKey+".json")
+}
+
+func isShardDirName(name string) bool {
+	if len(name) != 2 {
+		return false
+	}
+	for i := 0; i < 2; i++ {
+		ch := name[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *TranslationDiskCache) collectCacheFilesLocked() ([]cachedDiskFile, int64) {
+	dirEntries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return nil, 0
+	}
+	files := make([]cachedDiskFile, 0, len(dirEntries))
+	var totalBytes int64
+	appendJSONEntries := func(baseDir string, entries []os.DirEntry) {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			sz := info.Size()
+			totalBytes += sz
+			files = append(files, cachedDiskFile{
+				path:    filepath.Join(baseDir, entry.Name()),
+				size:    sz,
+				modTime: info.ModTime(),
+			})
+		}
+	}
+	appendJSONEntries(c.dir, dirEntries)
+	for _, entry := range dirEntries {
+		if !entry.IsDir() || !isShardDirName(entry.Name()) {
+			continue
+		}
+		shardDir := filepath.Join(c.dir, entry.Name())
+		subEntries, err := os.ReadDir(shardDir)
+		if err != nil {
+			continue
+		}
+		appendJSONEntries(shardDir, subEntries)
+	}
+	return files, totalBytes
+}
+
+func (c *TranslationDiskCache) ensureStatsLocked() {
+	if c.statsLoaded {
+		return
+	}
+	files, total := c.collectCacheFilesLocked()
+	c.entryCount = len(files)
+	c.totalBytes = total
+	c.statsLoaded = true
 }
 
 // Get loads a cached translation from disk if present and valid, updating its mtime for LRU eviction.
@@ -106,6 +185,15 @@ func (c *TranslationDiskCache) Get(diskKey string, pageIndex int) (*PageTranslat
 
 	p := c.entryPath(diskKey)
 	data, err := os.ReadFile(p)
+	if err != nil && os.IsNotExist(err) {
+		if legacy := c.legacyEntryPath(diskKey); legacy != p {
+			if legacyData, legacyErr := os.ReadFile(legacy); legacyErr == nil {
+				p = legacy
+				data = legacyData
+				err = nil
+			}
+		}
+	}
 	if err != nil {
 		return nil, false
 	}
@@ -133,7 +221,11 @@ func (c *TranslationDiskCache) Put(diskKey string, tr *PageTranslation) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if err := os.MkdirAll(c.dir, 0o700); err != nil {
+	c.ensureStatsLocked()
+
+	target := c.entryPath(diskKey)
+	targetDir := filepath.Dir(target)
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
 		return err
 	}
 	bubbles := make([]TranslatedBubble, len(tr.Bubbles))
@@ -148,7 +240,7 @@ func (c *TranslationDiskCache) Put(diskKey string, tr *PageTranslation) error {
 		return err
 	}
 
-	tmp, err := os.CreateTemp(c.dir, "trcache-*.tmp")
+	tmp, err := os.CreateTemp(targetDir, "trcache-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -170,12 +262,37 @@ func (c *TranslationDiskCache) Put(diskKey string, tr *PageTranslation) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, c.entryPath(diskKey)); err != nil {
+
+	prevInfo, prevErr := os.Stat(target)
+	if err := os.Rename(tmpName, target); err != nil {
 		return err
 	}
 	cleanup = false
 
-	c.pruneLocked()
+	if prevErr == nil {
+		c.totalBytes += int64(len(data)) - prevInfo.Size()
+	} else {
+		c.entryCount++
+		c.totalBytes += int64(len(data))
+	}
+	if legacy := c.legacyEntryPath(diskKey); legacy != target {
+		if legacyInfo, legacyErr := os.Stat(legacy); legacyErr == nil {
+			if rmErr := os.Remove(legacy); rmErr == nil {
+				c.entryCount--
+				c.totalBytes -= legacyInfo.Size()
+			}
+		}
+	}
+	if c.entryCount < 0 {
+		c.entryCount = 0
+	}
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
+	}
+
+	if c.entryCount > c.maxEntries || c.totalBytes > c.maxBytes {
+		c.pruneLocked()
+	}
 	return nil
 }
 
@@ -190,19 +307,35 @@ func (c *TranslationDiskCache) Clear() error {
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
+			c.statsLoaded = true
+			c.entryCount = 0
+			c.totalBytes = 0
 			return nil
 		}
 		return err
 	}
 	var firstErr error
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+		name := entry.Name()
+		full := filepath.Join(c.dir, name)
+		if entry.IsDir() {
+			if isShardDirName(name) {
+				if err := os.RemoveAll(full); err != nil && !os.IsNotExist(err) && firstErr == nil {
+					firstErr = err
+				}
+			}
 			continue
 		}
-		if err := os.Remove(filepath.Join(c.dir, entry.Name())); err != nil && !os.IsNotExist(err) && firstErr == nil {
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		if err := os.Remove(full); err != nil && !os.IsNotExist(err) && firstErr == nil {
 			firstErr = err
 		}
 	}
+	c.statsLoaded = true
+	c.entryCount = 0
+	c.totalBytes = 0
 	return firstErr
 }
 
@@ -214,67 +347,37 @@ func (c *TranslationDiskCache) Stats() TranslationCacheStats {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return TranslationCacheStats{}
+	c.ensureStatsLocked()
+	return TranslationCacheStats{
+		Entries: c.entryCount,
+		Bytes:   c.totalBytes,
 	}
-	var stats TranslationCacheStats
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		stats.Entries++
-		stats.Bytes += info.Size()
-	}
-	return stats
 }
 
 func (c *TranslationDiskCache) pruneLocked() {
-	dirEntries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return
-	}
-	type cacheFile struct {
-		path    string
-		size    int64
-		modTime time.Time
-	}
-	files := make([]cacheFile, 0, len(dirEntries))
-	var totalBytes int64
-	for _, entry := range dirEntries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		sz := info.Size()
-		totalBytes += sz
-		files = append(files, cacheFile{
-			path:    filepath.Join(c.dir, entry.Name()),
-			size:    sz,
-			modTime: info.ModTime(),
-		})
-	}
-	if len(files) <= c.maxEntries && totalBytes <= c.maxBytes {
+	files, totalBytes := c.collectCacheFilesLocked()
+	c.entryCount = len(files)
+	c.totalBytes = totalBytes
+	c.statsLoaded = true
+	if c.entryCount <= c.maxEntries && c.totalBytes <= c.maxBytes {
 		return
 	}
 	sort.Slice(files, func(i, j int) bool {
 		return files[i].modTime.Before(files[j].modTime)
 	})
-	remaining := len(files)
 	for _, f := range files {
-		if remaining <= c.maxEntries && totalBytes <= c.maxBytes {
+		if c.entryCount <= c.maxEntries && c.totalBytes <= c.maxBytes {
 			break
 		}
 		if err := os.Remove(f.path); err == nil || os.IsNotExist(err) {
-			remaining--
-			totalBytes -= f.size
+			c.entryCount--
+			c.totalBytes -= f.size
 		}
+	}
+	if c.entryCount < 0 {
+		c.entryCount = 0
+	}
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
 	}
 }

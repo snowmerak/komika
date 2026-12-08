@@ -15,6 +15,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
+ * CancelBatchTranslation cancels the active archive and clears any queued archives.
+ */
+export function CancelBatchTranslation(): $CancellablePromise<$models.BatchTranslationStatus> {
+    return $Call.ByID(2351904829);
+}
+
+/**
  * ClearRecents clears all recents and returns a fresh snapshot.
  */
 export function ClearRecents(): $CancellablePromise<$models.LibraryState | null> {
@@ -34,6 +41,27 @@ export function ClearTranslationCache(): $CancellablePromise<void> {
  */
 export function ConsumePendingOpenPath(): $CancellablePromise<string> {
     return $Call.ByID(3490912234);
+}
+
+/**
+ * EnqueueArchiveTranslations validates and appends one or more archives/folders onto the FIFO translation queue.
+ */
+export function EnqueueArchiveTranslations(paths: string[] | null): $CancellablePromise<$models.BatchTranslationStatus | null> {
+    return $Call.ByID(3743011500, paths);
+}
+
+/**
+ * GetBatchTranslationStatus returns a snapshot of the active or most recent archive batch translation queue.
+ */
+export function GetBatchTranslationStatus(): $CancellablePromise<$models.BatchTranslationStatus> {
+    return $Call.ByID(2492983997);
+}
+
+/**
+ * GetCachedPageTranslation returns a memory- or disk-cached page translation without invoking the VLM.
+ */
+export function GetCachedPageTranslation(index: number): $CancellablePromise<$models.PageTranslation | null> {
+    return $Call.ByID(448455968, index);
 }
 
 /**
@@ -176,6 +204,13 @@ export function RemoveDesktopIntegration(): $CancellablePromise<$models.DesktopI
 }
 
 /**
+ * RemoveQueuedArchiveTranslation removes a pending archive from the waiting queue without interrupting the active archive.
+ */
+export function RemoveQueuedArchiveTranslation(path: string): $CancellablePromise<$models.BatchTranslationStatus> {
+    return $Call.ByID(3808804228, path);
+}
+
+/**
  * RemoveRecents removes the given recent paths and returns a fresh snapshot.
  */
 export function RemoveRecents(paths: string[] | null): $CancellablePromise<$models.LibraryState | null> {
@@ -187,6 +222,34 @@ export function RemoveRecents(paths: string[] | null): $CancellablePromise<$mode
  */
 export function SetProgress(index: number): $CancellablePromise<void> {
     return $Call.ByID(481786183, index);
+}
+
+/**
+ * SkipCurrentBatchTranslation aborts the currently translating archive and advances to the next queued item.
+ */
+export function SkipCurrentBatchTranslation(): $CancellablePromise<$models.BatchTranslationStatus> {
+    return $Call.ByID(3782672503);
+}
+
+/**
+ * StartActiveComicTranslation enqueues the currently opened comic for background batch translation.
+ */
+export function StartActiveComicTranslation(): $CancellablePromise<$models.BatchTranslationStatus | null> {
+    return $Call.ByID(810601542);
+}
+
+/**
+ * StartArchiveTranslation enqueues one archive or folder for background batch translation and caching.
+ */
+export function StartArchiveTranslation(path: string): $CancellablePromise<$models.BatchTranslationStatus | null> {
+    return $Call.ByID(899085705, path);
+}
+
+/**
+ * StartArchiveTranslationDialog prompts for one or more comic archives and enqueues them for background translation.
+ */
+export function StartArchiveTranslationDialog(): $CancellablePromise<$models.BatchTranslationStatus | null> {
+    return $Call.ByID(3395477533);
 }
 
 /**

@@ -7,6 +7,8 @@ export {
 };
 
 export type {
+    BatchQueueItem,
+    BatchTranslationStatus,
     Comic,
     DesktopIntegrationStatus,
     LibrarySettings,

@@ -22,9 +22,10 @@ const (
 	maxTranslationPrefetchAhead      = 10
 )
 
-// TranslationSettings controls automatic still-image bubble detection and VLM translation.
+// TranslationSettings controls still-image bubble overlay display and automatic VLM translation.
 type TranslationSettings struct {
 	Enabled        bool   `json:"enabled"`
+	AutoTranslate  bool   `json:"autoTranslate"`
 	Endpoint       string `json:"endpoint"`
 	Model          string `json:"model"`
 	APIKey         string `json:"apiKey"`
@@ -35,6 +36,7 @@ type TranslationSettings struct {
 
 type diskTranslationSettings struct {
 	Enabled        bool   `json:"enabled"`
+	AutoTranslate  *bool  `json:"autoTranslate"`
 	Endpoint       string `json:"endpoint"`
 	Model          string `json:"model"`
 	APIKey         string `json:"apiKey"`
@@ -53,6 +55,7 @@ type TranslationStore struct {
 func defaultTranslationSettings() TranslationSettings {
 	return TranslationSettings{
 		Enabled:        false,
+		AutoTranslate:  false,
 		Endpoint:       defaultTranslationEndpoint,
 		Model:          defaultTranslationModel,
 		APIKey:         "",
@@ -100,8 +103,13 @@ func (s *TranslationStore) load() error {
 	if disk.PrefetchAhead != nil {
 		prefetchAhead = *disk.PrefetchAhead
 	}
+	autoTranslate := disk.Enabled
+	if disk.AutoTranslate != nil {
+		autoTranslate = *disk.AutoTranslate
+	}
 	norm, err := normalizeTranslationSettings(TranslationSettings{
 		Enabled:        disk.Enabled,
+		AutoTranslate:  autoTranslate,
 		Endpoint:       disk.Endpoint,
 		Model:          disk.Model,
 		APIKey:         disk.APIKey,
@@ -161,6 +169,7 @@ func normalizeTranslationSettings(in TranslationSettings) (TranslationSettings, 
 	}
 	return TranslationSettings{
 		Enabled:        in.Enabled,
+		AutoTranslate:  in.AutoTranslate,
 		Endpoint:       endpoint,
 		Model:          model,
 		APIKey:         strings.TrimSpace(in.APIKey),

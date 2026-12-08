@@ -1,10 +1,13 @@
 package main
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -54,8 +57,8 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := store.Get()
-	if got.Enabled {
-		t.Fatalf("expected translation disabled by default")
+	if got.Enabled || got.AutoTranslate {
+		t.Fatalf("expected translation Show and Auto disabled by default: %+v", got)
 	}
 	if got.Endpoint != defaultTranslationEndpoint || got.Model != defaultTranslationModel || got.ReasoningMode != "none" || got.PrefetchAhead != defaultTranslationPrefetchAhead {
 		t.Fatalf("unexpected defaults: %+v", got)
@@ -93,6 +96,7 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 
 	updated, err := store.Update(TranslationSettings{
 		Enabled:        true,
+		AutoTranslate:  false,
 		Endpoint:       "http://127.0.0.1:8080/v1/",
 		Model:          "custom-vlm",
 		APIKey:         "secret-key",
@@ -103,7 +107,7 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Endpoint != "http://127.0.0.1:8080/v1" || updated.PrefetchAhead != 0 {
+	if updated.Endpoint != "http://127.0.0.1:8080/v1" || updated.PrefetchAhead != 0 || !updated.Enabled || updated.AutoTranslate {
 		t.Fatalf("unexpected updated settings: %+v", updated)
 	}
 
@@ -115,7 +119,7 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 		t.Fatalf("reloaded mismatch: got %+v want %+v", reloaded.Get(), updated)
 	}
 
-	// Legacy JSON without prefetchAhead should migrate cleanly to default (2).
+	// Legacy JSON without prefetchAhead or autoTranslate should migrate cleanly.
 	legacyDir := t.TempDir()
 	legacyJSON := `{"enabled":true,"endpoint":"http://macstudio:1234/v1","model":"qwen4-35b-a3b-uncensored","apiKey":"","targetLanguage":"Korean","reasoningMode":"none"}`
 	if err := os.WriteFile(filepath.Join(legacyDir, "translation.json"), []byte(legacyJSON), 0o600); err != nil {
@@ -125,8 +129,8 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrated.Get().PrefetchAhead != defaultTranslationPrefetchAhead {
-		t.Fatalf("expected legacy migration prefetchAhead=%d, got %d", defaultTranslationPrefetchAhead, migrated.Get().PrefetchAhead)
+	if migrated.Get().PrefetchAhead != defaultTranslationPrefetchAhead || !migrated.Get().AutoTranslate {
+		t.Fatalf("expected legacy migration prefetchAhead=%d and autoTranslate=true, got %+v", defaultTranslationPrefetchAhead, migrated.Get())
 	}
 }
 
@@ -590,13 +594,44 @@ func TestTranslationDiskCachePersistenceClearAndEviction(t *testing.T) {
 		t.Fatalf("expected empty cache after clear, got %+v", clearedStats)
 	}
 
-	// Bounded LRU eviction by maxEntries.
+	// Default limits: 1 GiB and 100,000 entries, with 2-hex-char sharding + legacy flat read compatibility.
+	defaultDC, err := NewTranslationDiskCacheAt(filepath.Join(t.TempDir(), "defaults"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaultDC.maxBytes != 1<<30 || defaultDC.maxEntries != 100_000 {
+		t.Fatalf("unexpected default cache limits: bytes=%d entries=%d", defaultDC.maxBytes, defaultDC.maxEntries)
+	}
+	hexKey := "ab1234567890"
+	if err := defaultDC.Put(hexKey, &PageTranslation{Model: "m", Bubbles: []TranslatedBubble{{Translation: "sharded"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(defaultDC.dir, "ab", hexKey+".json")); err != nil {
+		t.Fatalf("expected sharded cache file under ab/: %v", err)
+	}
+	legacyKey := "cd9876543210"
+	legacyBytes, err := json.Marshal(cachedDiskTranslation{
+		SchemaVersion: translationDiskCacheSchemaVersion,
+		Model:         "m",
+		Bubbles:       []TranslatedBubble{{Translation: "legacy"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(defaultDC.dir, legacyKey+".json"), legacyBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := defaultDC.Get(legacyKey, 3); !ok || len(got.Bubbles) != 1 || got.Bubbles[0].Translation != "legacy" || got.PageIndex != 3 {
+		t.Fatalf("expected legacy flat cache entry read, got ok=%v tr=%+v", ok, got)
+	}
+
+	// Bounded LRU eviction by maxEntries across both hex-sharded and flat keys.
 	evictDir := filepath.Join(t.TempDir(), "evict")
 	dc, err := NewTranslationDiskCacheAt(evictDir, 0, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"k1", "k2", "k3"} {
+	for _, k := range []string{"aa01", "bb02", "cc03"} {
 		if err := dc.Put(k, &PageTranslation{Model: "m", Bubbles: []TranslatedBubble{{Translation: k}}}); err != nil {
 			t.Fatal(err)
 		}
@@ -605,11 +640,331 @@ func TestTranslationDiskCachePersistenceClearAndEviction(t *testing.T) {
 	if st := dc.Stats(); st.Entries != 2 {
 		t.Fatalf("expected eviction down to 2 entries, got %d", st.Entries)
 	}
-	if _, ok := dc.Get("k1", 0); ok {
-		t.Fatalf("expected oldest entry k1 to be evicted")
+	if _, ok := dc.Get("aa01", 0); ok {
+		t.Fatalf("expected oldest entry aa01 to be evicted")
 	}
-	if _, ok := dc.Get("k3", 0); !ok {
-		t.Fatalf("expected newest entry k3 to be retained")
+	if _, ok := dc.Get("cc03", 0); !ok {
+		t.Fatalf("expected newest entry cc03 to be retained")
+	}
+}
+
+func makeBatchTestCBZ(t *testing.T, name string, pngShades []uint8, includeGIF bool) string {
+	t.Helper()
+	archivePath := filepath.Join(t.TempDir(), name)
+	f, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+
+	for i, shade := range pngShades {
+		w, err := zw.Create(filepath.ToSlash(filepath.Join("pages", string(rune('0'+i+1))+".png")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, 120, 120))
+		for y := 0; y < 120; y++ {
+			for x := 0; x < 120; x++ {
+				img.SetNRGBA(x, y, color.NRGBA{R: shade, G: shade, B: shade, A: 255})
+			}
+		}
+		if err := png.Encode(w, img); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if includeGIF {
+		w, err := zw.Create("pages/9_anim.gif")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pal := color.Palette{color.Black, color.White}
+		gImg := image.NewPaletted(image.Rect(0, 0, 16, 16), pal)
+		if err := gif.Encode(w, gImg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return archivePath
+}
+
+func waitBatchDone(t *testing.T, svc *ComicService, jobID uint64) BatchTranslationStatus {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		st := svc.GetBatchTranslationStatus()
+		if st.JobID == jobID && !st.Running {
+			return st
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for batch job %d (last status: %+v)", jobID, svc.GetBatchTranslationStatus())
+	return BatchTranslationStatus{}
+}
+
+func TestBatchArchiveTranslationAndCancel(t *testing.T) {
+	var calls atomic.Int32
+	var blockMode atomic.Bool
+	enteredBlock := make(chan struct{}, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		calls.Add(1)
+		if blockMode.Load() {
+			select {
+			case enteredBlock <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"bubbles":[{"bbox_2d":[100,100,800,800],"source":"テスト","translation":"배치 번역"}]}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+
+	dir := t.TempDir()
+	store, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewComicServiceWithStore(store)
+	if _, err := svc.UpdateTranslationSettings(TranslationSettings{
+		Enabled:        true,
+		Endpoint:       srv.URL + "/v1",
+		Model:          "qwen4-35b-a3b-uncensored",
+		TargetLanguage: "Korean",
+		ReasoningMode:  "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cbzPath := makeBatchTestCBZ(t, "sample.cbz", []uint8{20, 60, 100}, true)
+
+	// Run 1: 3 PNGs translated via VLM + 1 GIF skipped.
+	st1, err := svc.StartArchiveTranslation(cbzPath)
+	if err != nil {
+		t.Fatalf("StartArchiveTranslation failed: %v", err)
+	}
+	done1 := waitBatchDone(t, svc, st1.JobID)
+	if done1.Total != 4 || done1.Completed != 4 || done1.Translated != 3 || done1.CachedHits != 0 || done1.Skipped != 1 || done1.Failed != 0 || done1.Canceled {
+		t.Fatalf("unexpected run 1 status: %+v", done1)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected 3 upstream VLM calls on run 1, got %d", calls.Load())
+	}
+
+	// Run 2: all 3 PNGs must hit disk cache with zero new upstream calls.
+	st2, err := svc.StartArchiveTranslation(cbzPath)
+	if err != nil {
+		t.Fatalf("second StartArchiveTranslation failed: %v", err)
+	}
+	done2 := waitBatchDone(t, svc, st2.JobID)
+	if done2.Total != 4 || done2.Completed != 4 || done2.CachedHits != 3 || done2.Translated != 0 || done2.Skipped != 1 || done2.Failed != 0 || done2.Canceled {
+		t.Fatalf("unexpected run 2 status: %+v", done2)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("expected zero additional VLM calls on cached run 2, got %d total", calls.Load())
+	}
+
+	// Clear cache + blocking upstream -> CancelBatchTranslation must abort cleanly.
+	if err := svc.ClearTranslationCache(); err != nil {
+		t.Fatal(err)
+	}
+	blockMode.Store(true)
+	st3, err := svc.StartArchiveTranslation(cbzPath)
+	if err != nil {
+		t.Fatalf("blocking StartArchiveTranslation failed: %v", err)
+	}
+	select {
+	case <-enteredBlock:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for batch request to enter upstream handler")
+	}
+	_ = svc.CancelBatchTranslation()
+	done3 := waitBatchDone(t, svc, st3.JobID)
+	if !done3.Canceled || done3.Running {
+		t.Fatalf("expected canceled finished batch state, got %+v", done3)
+	}
+}
+
+func TestBatchArchiveTranslationQueueSkipAndRemove(t *testing.T) {
+	var calls atomic.Int32
+	var blockFirst atomic.Bool
+	blockFirst.Store(true)
+	enteredBlock := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		calls.Add(1)
+		if blockFirst.Load() {
+			select {
+			case enteredBlock <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"bubbles":[{"bbox_2d":[100,100,800,800],"source":"セリフ","translation":"큐 번역"}]}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+
+	dir := t.TempDir()
+	store, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewComicServiceWithStore(store)
+	if _, err := svc.UpdateTranslationSettings(TranslationSettings{
+		Enabled:        true,
+		Endpoint:       srv.URL + "/v1",
+		Model:          "qwen4-35b-a3b-uncensored",
+		TargetLanguage: "Korean",
+		ReasoningMode:  "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cbz1 := makeBatchTestCBZ(t, "vol1.cbz", []uint8{10, 20}, false)
+	cbz2 := makeBatchTestCBZ(t, "vol2.cbz", []uint8{30, 40}, false)
+	cbz3 := makeBatchTestCBZ(t, "vol3.cbz", []uint8{50, 60}, false)
+
+	st1, err := svc.EnqueueArchiveTranslations([]string{cbz1})
+	if err != nil {
+		t.Fatalf("initial EnqueueArchiveTranslations failed: %v", err)
+	}
+	select {
+	case <-enteredBlock:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for first archive to enter upstream handler")
+	}
+
+	// Enqueue vol2, vol3, and duplicate vol1 while vol1 is still running.
+	st2, err := svc.EnqueueArchiveTranslations([]string{cbz2, cbz3, cbz1})
+	if err != nil {
+		t.Fatalf("mid-run EnqueueArchiveTranslations failed: %v", err)
+	}
+	if st2.JobID != st1.JobID || !st2.Running || st2.TotalJobs != 3 || len(st2.Queue) != 2 {
+		t.Fatalf("unexpected mid-run queue state: %+v", st2)
+	}
+
+	// Remove vol2 before it starts; vol3 remains queued.
+	afterRemove := svc.RemoveQueuedArchiveTranslation(cbz2)
+	if afterRemove.TotalJobs != 2 || len(afterRemove.Queue) != 1 || afterRemove.Queue[0].Path != cbz3 {
+		t.Fatalf("unexpected state after RemoveQueuedArchiveTranslation: %+v", afterRemove)
+	}
+
+	// Unblock upcoming requests and skip blocked vol1 -> vol3 should complete without Canceled=true.
+	blockFirst.Store(false)
+	_ = svc.SkipCurrentBatchTranslation()
+
+	done := waitBatchDone(t, svc, st1.JobID)
+	if done.Canceled || done.Running || done.CompletedJobs != 2 || done.TotalJobs != 2 || done.Archive != cbz3 || done.Translated != 2 || done.Failed != 0 {
+		t.Fatalf("unexpected final queue state after skip: %+v", done)
+	}
+
+	// Re-running vol3 must hit disk cache for both pages with no new VLM calls.
+	callsBefore := calls.Load()
+	stCached, err := svc.StartArchiveTranslation(cbz3)
+	if err != nil {
+		t.Fatalf("cached vol3 StartArchiveTranslation failed: %v", err)
+	}
+	doneCached := waitBatchDone(t, svc, stCached.JobID)
+	if doneCached.CachedHits != 2 || doneCached.Translated != 0 || calls.Load() != callsBefore {
+		t.Fatalf("expected disk cache hit for skipped-to vol3: done=%+v callsBefore=%d callsAfter=%d", doneCached, callsBefore, calls.Load())
+	}
+}
+
+func TestGetCachedPageTranslationNoUpstreamCall(t *testing.T) {
+	var upstreamCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		upstreamCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"bubbles":[{"bbox_2d":[100,100,800,800],"source":"テスト","translation":"캐시 전용"}]}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	imgPath := makePaddedTestJPEG(t, "cached-only.jpg", 32)
+
+	store1, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc1 := NewComicServiceWithStore(store1)
+	if _, err := svc1.UpdateTranslationSettings(TranslationSettings{
+		Enabled:        true,
+		AutoTranslate:  false,
+		Endpoint:       srv.URL + "/v1",
+		Model:          "qwen4-35b-a3b-uncensored",
+		TargetLanguage: "Korean",
+		ReasoningMode:  "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc1.openPath(imgPath, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cache miss must return (nil, nil) and never call upstream VLM.
+	miss, err := svc1.GetCachedPageTranslation(0)
+	if err != nil || miss != nil || upstreamCalls.Load() != 0 {
+		t.Fatalf("expected cache miss with 0 VLM calls, got res=%+v err=%v calls=%d", miss, err, upstreamCalls.Load())
+	}
+
+	// Populate cache via explicit TranslatePage.
+	tr, err := svc1.TranslatePage(0, false)
+	if err != nil || len(tr.Bubbles) != 1 || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected explicit TranslatePage success: tr=%+v err=%v calls=%d", tr, err, upstreamCalls.Load())
+	}
+
+	// Fresh ComicService on same dir must hit disk cache via GetCachedPageTranslation with 0 upstream calls.
+	store2, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc2 := NewComicServiceWithStore(store2)
+	if _, err := svc2.openPath(imgPath, false); err != nil {
+		t.Fatal(err)
+	}
+	hit, err := svc2.GetCachedPageTranslation(0)
+	if err != nil || hit == nil || len(hit.Bubbles) != 1 || hit.Bubbles[0].Translation != "캐시 전용" || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected disk cache hit without upstream call, got res=%+v err=%v calls=%d", hit, err, upstreamCalls.Load())
+	}
+
+	// ClearTranslationCache must return GetCachedPageTranslation back to (nil, nil).
+	if err := svc2.ClearTranslationCache(); err != nil {
+		t.Fatal(err)
+	}
+	afterClear, err := svc2.GetCachedPageTranslation(0)
+	if err != nil || afterClear != nil || upstreamCalls.Load() != 1 {
+		t.Fatalf("expected miss after clear, got res=%+v err=%v calls=%d", afterClear, err, upstreamCalls.Load())
 	}
 }
 
