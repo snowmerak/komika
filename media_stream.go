@@ -101,6 +101,7 @@ func (s *ComicService) retireActiveLocked() {
 	s.invalidateStreamsLocked()
 	s.invalidateTranscodeCacheLocked()
 	s.invalidateUpscaleCacheLocked()
+	s.invalidateTranslationCacheLocked()
 	old := s.active
 	old.retired = true
 	s.active = nil

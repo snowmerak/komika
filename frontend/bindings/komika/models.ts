@@ -101,6 +101,15 @@ export interface PageStream {
 }
 
 /**
+ * PageTranslation holds all detected and translated dialogue boxes for one page.
+ */
+export interface PageTranslation {
+    "pageIndex": number;
+    "model": string;
+    "bubbles": TranslatedBubble[] | null;
+}
+
+/**
  * RecentComic is one library entry shown on the landing view.
  */
 export interface RecentComic {
@@ -125,6 +134,56 @@ export interface RecentComic {
      * RFC 3339 UTC
      */
     "lastOpened": string;
+}
+
+/**
+ * TranslatedBubble describes one localized speech bubble or narration box in normalized [0..1] page coordinates.
+ */
+export interface TranslatedBubble {
+    "x": number;
+    "y": number;
+    "width": number;
+    "height": number;
+    "source": string;
+    "translation": string;
+    "backgroundColor"?: string;
+    "textColor"?: string;
+}
+
+/**
+ * TranslationCacheStats summarizes persistent disk translation cache usage.
+ */
+export interface TranslationCacheStats {
+    "entries": number;
+    "bytes": number;
+}
+
+/**
+ * TranslationModelsResult returns available model IDs from an OpenAI-compatible endpoint.
+ */
+export interface TranslationModelsResult {
+    "models": string[] | null;
+}
+
+/**
+ * TranslationSettings controls automatic still-image bubble detection and VLM translation.
+ */
+export interface TranslationSettings {
+    "enabled": boolean;
+    "endpoint": string;
+    "model": string;
+    "apiKey": string;
+    "targetLanguage": string;
+
+    /**
+     * "none" | "default"
+     */
+    "reasoningMode": string;
+
+    /**
+     * 0..10 pages ahead
+     */
+    "prefetchAhead": number;
 }
 
 /**

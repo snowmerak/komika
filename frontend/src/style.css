@@ -407,6 +407,10 @@ body {
   height: 100%;
 }
 
+.reader__media-host--translatable {
+  position: relative;
+}
+
 .reader__media-host--spread {
   width: auto;
   height: auto;
@@ -568,6 +572,7 @@ body {
 }
 
 .reader__webtoon-item {
+  position: relative;
   width: 100%;
   background: var(--mp-bg-inset);
   border-bottom: 1px solid var(--mp-line-soft);
@@ -750,5 +755,161 @@ body {
   font-size: 0.72rem;
   line-height: 1.35;
   color: var(--mp-text-muted);
+}
+
+/* Speech-bubble typesetting (식자) translation overlay */
+.reader__translation-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+  transition: opacity 100ms var(--ease-system);
+}
+
+.reader__translation-overlay[hidden] {
+  display: none;
+}
+
+.reader--peek-original .reader__translation-overlay {
+  opacity: 0;
+}
+
+.reader__translation-bubble {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 4px 6px;
+  border-radius: 14px;
+  box-sizing: border-box;
+  overflow: hidden;
+  font-family:
+    "Pretendard",
+    "Malgun Gothic",
+    "Apple SD Gothic Neo",
+    "Noto Sans KR",
+    var(--font-sans);
+}
+
+.reader__translation-bubble--expanded {
+  border-radius: 10px;
+  padding: 4px 7px;
+  z-index: 3;
+}
+
+.reader__translation-text {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.02em;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  white-space: pre-line;
+}
+
+.reader__translation-badge {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--radius-full);
+  border: 1px solid color-mix(in srgb, var(--mp-line-muted) 70%, transparent);
+  background: color-mix(in srgb, var(--mp-bg-elevated) 84%, transparent);
+  color: var(--mp-text-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.28);
+}
+
+.reader__translation-badge--error {
+  border-color: color-mix(in srgb, var(--mp-danger-line, #e05252) 70%, transparent);
+  color: var(--mp-danger-text, #ff9b9b);
+}
+
+.reader__translation-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.reader__translation-status {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--mp-text-secondary);
+  white-space: nowrap;
+}
+
+.reader__translation-status--error {
+  color: var(--mp-danger-text, #ff9b9b);
+}
+
+.reader__translation-panel {
+  position: absolute;
+  top: 3.75rem;
+  right: var(--space-4);
+  z-index: 30;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 5rem);
+  overflow: auto;
+  pointer-events: auto;
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.45);
+}
+
+.reader__translation-panel-body {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.reader__translation-field {
+  display: grid;
+  gap: var(--space-1);
+  font-size: 0.84rem;
+  color: var(--mp-text-secondary);
+}
+
+.reader__translation-model-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.reader__translation-model-row .mp-input,
+.reader__translation-model-row .mp-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.reader__translation-panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.reader__translation-hint {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--mp-text-muted);
+  line-height: 1.4;
+}
+
+.reader__translation-cache-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--mp-line-soft);
 }
 

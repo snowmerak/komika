@@ -14,6 +14,11 @@ export type {
     PageDescriptor,
     PagePayload,
     PageStream,
+    PageTranslation,
     RecentComic,
+    TranslatedBubble,
+    TranslationCacheStats,
+    TranslationModelsResult,
+    TranslationSettings,
     UpscaleRequest
 } from "./models.js";

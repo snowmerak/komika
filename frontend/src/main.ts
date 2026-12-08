@@ -1,7 +1,15 @@
 import "merak-protocol-design-system/style.css";
 import "./style.css";
 import { ComicService } from "../bindings/komika";
-import type { Comic, DesktopIntegrationStatus, LibrarySettings, LibraryState, RecentComic } from "../bindings/komika";
+import type {
+  Comic,
+  DesktopIntegrationStatus,
+  LibrarySettings,
+  LibraryState,
+  PageTranslation,
+  RecentComic,
+  TranslationSettings,
+} from "../bindings/komika";
 import { Events, Window as WailsWindow } from "@wailsio/runtime";
 import { renderMerakMarkdown } from "merak-protocol-design-system/markdown";
 import {
@@ -52,6 +60,16 @@ import {
 } from "./upscale";
 import { renderUpscaleInWorker } from "./upscale_worker_client";
 import { attachPdfPage, clearPdfDocCache } from "./pdf_render";
+import {
+  computeTranslationPrefetchIndices,
+  fitAllOverlayBubbles,
+  isTranslatableImageMime,
+  nextTranslationQueueIndex,
+  renderTranslationOverlay,
+  translationConfigSignature,
+  type TranslationQueuePriority,
+  type TranslationStatus,
+} from "./translation";
 
 type ReadingDirection = "rtl" | "ltr";
 type HistoryAction = "disableSaving" | "removeSelected" | "clearAll";
@@ -72,6 +90,11 @@ interface AppState {
   pendingHistoryAction: HistoryAction | null;
   toolbarCollapsed: boolean;
   desktopIntegration: DesktopIntegrationStatus | null;
+  translationSettings: TranslationSettings;
+  translationSettingsOpen: boolean;
+  translationPeekOriginal: boolean;
+  translationAvailableModels: string[];
+  translationModelsLoading: boolean;
 }
 
 const DIRECTION_KEY = "komika.readingDirection";
@@ -79,6 +102,15 @@ const TOOLBAR_COLLAPSED_KEY = "komika.readerToolbarCollapsed";
 const DEFAULT_LIBRARY: LibraryState = {
   recents: [],
   settings: { saveRecents: true, retentionDays: 0 },
+};
+const DEFAULT_TRANSLATION_SETTINGS: TranslationSettings = {
+  enabled: false,
+  endpoint: "http://macstudio:1234/v1",
+  model: "qwen4-35b-a3b-uncensored",
+  apiKey: "",
+  targetLanguage: "Korean",
+  reasoningMode: "none",
+  prefetchAhead: 2,
 };
 
 const state: AppState = {
@@ -103,6 +135,11 @@ const state: AppState = {
   selectedRecentPaths: new Set(),
   pendingHistoryAction: null,
   desktopIntegration: null,
+  translationSettings: { ...DEFAULT_TRANSLATION_SETTINGS },
+  translationSettingsOpen: false,
+  translationPeekOriginal: false,
+  translationAvailableModels: [],
+  translationModelsLoading: false,
   toolbarCollapsed: (() => {
     try {
       return localStorage.getItem(TOOLBAR_COLLAPSED_KEY) === "1";
@@ -131,6 +168,20 @@ const pageCache = new Map<number, CachedMedia>();
 const pageLoads = new Map<number, Promise<CachedMedia | undefined>>();
 const pageLoadDeferreds = new Map<number, Deferred<CachedMedia | undefined>>();
 const pageLoadErrors = new Map<number, unknown>();
+
+interface TranslationJob {
+  pageIndex: number;
+  priority: TranslationQueuePriority;
+  force: boolean;
+}
+
+const pageTranslations = new Map<number, PageTranslation>();
+const pageTranslationStatus = new Map<number, TranslationStatus>();
+const pageTranslationErrors = new Map<number, string>();
+const translationOverlayUpdaters = new Map<number, Set<() => void>>();
+const translationQueue: TranslationJob[] = [];
+let translationActiveJob: TranslationJob | null = null;
+let translationComicGeneration = 0;
 // Shared PDF document load state: one fetch + owner per documentKey.
 interface PdfDocState {
   owner?: CachedMedia;
@@ -533,6 +584,656 @@ function clearPageCache(): void {
   clearQueuedPageLoads();
   pageLoads.clear();
   clearPdfDocCache();
+  clearClientTranslations();
+}
+
+function clearClientTranslations(): void {
+  translationComicGeneration += 1;
+  translationQueue.length = 0;
+  translationActiveJob = null;
+  pageTranslations.clear();
+  pageTranslationStatus.clear();
+  pageTranslationErrors.clear();
+  translationOverlayUpdaters.clear();
+}
+
+function notifyTranslationOverlays(pageIndex: number): void {
+  const updaters = translationOverlayUpdaters.get(pageIndex);
+  if (updaters) {
+    for (const fn of [...updaters]) {
+      fn();
+    }
+  }
+  updateToolbarTranslationStatus();
+}
+
+function notifyAllTranslationOverlays(): void {
+  for (const updaters of translationOverlayUpdaters.values()) {
+    for (const fn of [...updaters]) {
+      fn();
+    }
+  }
+  updateToolbarTranslationStatus();
+}
+
+function isComicPageTranslatable(index: number): boolean {
+  const desc = state.comic?.pages?.[index];
+  return Boolean(desc && isTranslatableImageMime(desc.mime));
+}
+
+function visibleTranslatablePageIndices(): number[] {
+  const comic = state.comic;
+  if (!comic || !comic.pages || comic.pageCount <= 0) return [];
+  const mode = state.viewPreferences.mode;
+  let candidates: number[];
+  if (mode === "webtoon") {
+    candidates = [state.webtoonActiveIndex];
+  } else if (isDoubleMode(mode)) {
+    candidates = spreadForPage(state.pageIndex, comic.pageCount, mode);
+  } else {
+    candidates = [state.pageIndex];
+  }
+  return candidates.filter((idx) => isComicPageTranslatable(idx));
+}
+
+function currentPrefetchTargetIndices(visible: ReadonlyArray<number>): number[] {
+  const comic = state.comic;
+  if (!comic || comic.pageCount <= 0) return [];
+  return computeTranslationPrefetchIndices({
+    visibleIndices: visible,
+    pageCount: comic.pageCount,
+    prefetchAhead: state.translationSettings.prefetchAhead,
+    isTranslatable: isComicPageTranslatable,
+  });
+}
+
+function updateToolbarTranslationStatus(): void {
+  const statusEl = document.querySelector(".reader__translation-status");
+  if (statusEl instanceof HTMLElement) {
+    statusEl.classList.remove("reader__translation-status--error");
+    if (!state.translationSettings.enabled) {
+      statusEl.textContent = "";
+    } else {
+      const visible = visibleTranslatablePageIndices();
+      if (visible.length === 0) {
+        statusEl.textContent = "N/A";
+      } else {
+        let loading = 0;
+        let errors = 0;
+        let bubbles = 0;
+        let done = 0;
+        for (const idx of visible) {
+          const st = pageTranslationStatus.get(idx) ?? "idle";
+          if (st === "loading") loading += 1;
+          else if (st === "error") errors += 1;
+          else if (st === "done") {
+            done += 1;
+            bubbles += pageTranslations.get(idx)?.bubbles?.length ?? 0;
+          }
+        }
+        const prefetch = currentPrefetchTargetIndices(visible);
+        let prefetchedDone = 0;
+        let prefetchBusy = false;
+        for (const idx of prefetch) {
+          const st = pageTranslationStatus.get(idx) ?? "idle";
+          if (st === "done") prefetchedDone += 1;
+          else if (st === "loading") prefetchBusy = true;
+        }
+        if (translationActiveJob?.priority === "prefetch" || translationQueue.some((j) => j.priority === "prefetch")) {
+          prefetchBusy = true;
+        }
+        if (loading > 0) {
+          statusEl.textContent = "Translating…";
+        } else if (errors > 0 && done === 0) {
+          statusEl.textContent = "Error";
+          statusEl.classList.add("reader__translation-status--error");
+        } else if (done > 0) {
+          const base = `${bubbles} box${bubbles === 1 ? "" : "es"}`;
+          if (prefetch.length > 0 && (prefetchBusy || prefetchedDone > 0)) {
+            statusEl.textContent = `${base} · +${prefetchedDone}/${prefetch.length}`;
+          } else {
+            statusEl.textContent = base;
+          }
+        } else {
+          statusEl.textContent = "Ready";
+        }
+      }
+    }
+  }
+
+  const toggleBtn = document.querySelector(".reader__translate-toggle");
+  if (toggleBtn instanceof HTMLButtonElement) {
+    toggleBtn.classList.toggle("mp-button--primary", state.translationSettings.enabled);
+    toggleBtn.classList.toggle("mp-button--secondary", !state.translationSettings.enabled);
+    toggleBtn.setAttribute("aria-pressed", String(state.translationSettings.enabled));
+    toggleBtn.textContent = state.translationSettings.enabled ? "Translate ON" : "Translate";
+  }
+
+  const retranslateBtn = document.querySelector(".reader__retranslate-btn");
+  if (retranslateBtn instanceof HTMLButtonElement) {
+    retranslateBtn.hidden = !state.translationSettings.enabled;
+  }
+}
+
+function enqueueTranslationJob(
+  pageIndex: number,
+  priority: TranslationQueuePriority,
+  force = false
+): void {
+  const comic = state.comic;
+  if (!comic || !comic.pages || pageIndex < 0 || pageIndex >= comic.pageCount) return;
+  if (!isComicPageTranslatable(pageIndex)) return;
+
+  if (!force && pageTranslationStatus.get(pageIndex) === "done") {
+    return;
+  }
+
+  if (translationActiveJob?.pageIndex === pageIndex) {
+    if (priority === "visible") {
+      translationActiveJob.priority = "visible";
+      if (pageTranslationStatus.get(pageIndex) !== "loading") {
+        pageTranslationStatus.set(pageIndex, "loading");
+        notifyTranslationOverlays(pageIndex);
+      }
+    }
+    if (!force) return;
+  }
+
+  const queued = translationQueue.find((j) => j.pageIndex === pageIndex);
+  if (queued) {
+    if (priority === "visible") queued.priority = "visible";
+    if (force) queued.force = true;
+  } else {
+    translationQueue.push({ pageIndex, priority, force });
+  }
+
+  if (priority === "visible" && pageTranslationStatus.get(pageIndex) !== "loading") {
+    pageTranslationStatus.set(pageIndex, "loading");
+    pageTranslationErrors.delete(pageIndex);
+    notifyTranslationOverlays(pageIndex);
+  }
+
+  void pumpTranslationQueue();
+}
+
+async function pumpTranslationQueue(): Promise<void> {
+  if (translationActiveJob !== null) return;
+
+  while (true) {
+    if (!state.translationSettings.enabled || !state.comic) {
+      translationQueue.length = 0;
+      updateToolbarTranslationStatus();
+      return;
+    }
+
+    const nextIdx = nextTranslationQueueIndex(translationQueue);
+    if (nextIdx < 0) {
+      updateToolbarTranslationStatus();
+      return;
+    }
+
+    const [job] = translationQueue.splice(nextIdx, 1);
+    if (!job) continue;
+
+    if (!job.force && pageTranslationStatus.get(job.pageIndex) === "done") {
+      continue;
+    }
+
+    translationActiveJob = job;
+    const gen = translationComicGeneration;
+    pageTranslationStatus.set(job.pageIndex, "loading");
+    pageTranslationErrors.delete(job.pageIndex);
+    if (job.priority === "visible") {
+      notifyTranslationOverlays(job.pageIndex);
+    } else {
+      updateToolbarTranslationStatus();
+    }
+
+    try {
+      const result = await ComicService.TranslatePage(job.pageIndex, job.force);
+      if (gen !== translationComicGeneration) return;
+      if (result) {
+        pageTranslations.set(job.pageIndex, result);
+        pageTranslationStatus.set(job.pageIndex, "done");
+        pageTranslationErrors.delete(job.pageIndex);
+      } else {
+        pageTranslationStatus.set(job.pageIndex, "idle");
+      }
+      notifyTranslationOverlays(job.pageIndex);
+    } catch (err) {
+      if (gen !== translationComicGeneration) return;
+      const msg = errMessage(err);
+      const lower = msg.toLowerCase();
+      if (lower.includes("context canceled") || lower.includes("no comic is open")) {
+        if (!pageTranslations.has(job.pageIndex)) {
+          pageTranslationStatus.set(job.pageIndex, "idle");
+        } else {
+          pageTranslationStatus.set(job.pageIndex, "done");
+        }
+        notifyTranslationOverlays(job.pageIndex);
+      } else {
+        pageTranslationStatus.set(job.pageIndex, "error");
+        pageTranslationErrors.set(job.pageIndex, msg);
+        notifyTranslationOverlays(job.pageIndex);
+        if (job.force) {
+          showToast(`Translation failed: ${msg}`);
+        }
+      }
+    } finally {
+      if (translationActiveJob === job) {
+        translationActiveJob = null;
+      }
+      updateToolbarTranslationStatus();
+    }
+  }
+}
+
+function scheduleTranslationsForCurrentView(forceVisible = false): void {
+  if (!state.translationSettings.enabled || !state.comic) {
+    translationQueue.length = 0;
+    updateToolbarTranslationStatus();
+    return;
+  }
+
+  const visible = visibleTranslatablePageIndices();
+  const prefetch = currentPrefetchTargetIndices(visible);
+  const keepSet = new Set<number>([...visible, ...prefetch]);
+
+  for (let i = translationQueue.length - 1; i >= 0; i--) {
+    const queued = translationQueue[i]!;
+    if (!keepSet.has(queued.pageIndex) && !queued.force) {
+      translationQueue.splice(i, 1);
+    }
+  }
+
+  if (translationActiveJob && !keepSet.has(translationActiveJob.pageIndex) && !translationActiveJob.force) {
+    void ComicService.PruneTranslationFlights([...keepSet]).catch(() => {});
+  }
+
+  for (const idx of visible) {
+    enqueueTranslationJob(idx, "visible", forceVisible);
+  }
+  for (const idx of prefetch) {
+    enqueueTranslationJob(idx, "prefetch", false);
+  }
+  updateToolbarTranslationStatus();
+}
+
+function triggerAutoTranslationForVisiblePages(force = false): void {
+  scheduleTranslationsForCurrentView(force);
+}
+
+async function toggleTranslationEnabled(): Promise<void> {
+  const next: TranslationSettings = {
+    ...state.translationSettings,
+    enabled: !state.translationSettings.enabled,
+  };
+  state.translationSettings = next;
+  notifyAllTranslationOverlays();
+  if (next.enabled) {
+    scheduleTranslationsForCurrentView(false);
+  } else {
+    translationQueue.length = 0;
+    void ComicService.PruneTranslationFlights([]).catch(() => {});
+  }
+  try {
+    const saved = await ComicService.UpdateTranslationSettings(next);
+    if (saved) {
+      state.translationSettings = saved;
+      notifyAllTranslationOverlays();
+    }
+  } catch (err) {
+    showToast(errMessage(err));
+  }
+}
+
+function retranslateVisiblePages(): void {
+  if (!state.translationSettings.enabled) return;
+  const visible = visibleTranslatablePageIndices();
+  if (visible.length === 0) {
+    showToast("Current page is not a translatable still image", "info");
+    return;
+  }
+  scheduleTranslationsForCurrentView(true);
+}
+
+function attachImageTranslationOverlay(
+  host: HTMLElement,
+  media: CachedMedia,
+  pageIndex: number
+): { dispose: () => void } {
+  if (!isTranslatableImageMime(media.mime)) {
+    return { dispose: () => {} };
+  }
+
+  host.classList.add("reader__media-host--translatable");
+  const overlay = document.createElement("div");
+  overlay.className = "reader__translation-overlay";
+  host.append(overlay);
+
+  let disposed = false;
+  let lastTranslationRef: PageTranslation | null = null;
+  let lastStatusKey = "";
+  const syncOverlay = (): void => {
+    if (disposed) return;
+    if (!state.translationSettings.enabled) {
+      overlay.hidden = true;
+      if (lastStatusKey !== "hidden") {
+        overlay.replaceChildren();
+        lastTranslationRef = null;
+        lastStatusKey = "hidden";
+      }
+      return;
+    }
+    overlay.hidden = false;
+    const tr = pageTranslations.get(pageIndex) ?? null;
+    const st = pageTranslationStatus.get(pageIndex) ?? "idle";
+    const err = pageTranslationErrors.get(pageIndex) ?? "";
+    const statusKey = `${st}|${err}`;
+    if (tr === lastTranslationRef && statusKey === lastStatusKey) {
+      fitAllOverlayBubbles(overlay);
+      return;
+    }
+    lastTranslationRef = tr;
+    lastStatusKey = statusKey;
+    renderTranslationOverlay(overlay, tr, st, err);
+  };
+
+  let set = translationOverlayUpdaters.get(pageIndex);
+  if (!set) {
+    set = new Set();
+    translationOverlayUpdaters.set(pageIndex, set);
+  }
+  set.add(syncOverlay);
+
+  const ro = new ResizeObserver(() => {
+    if (disposed || overlay.hidden || overlay.childElementCount === 0) return;
+    fitAllOverlayBubbles(overlay);
+  });
+  ro.observe(overlay);
+
+  syncOverlay();
+
+  return {
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      ro.disconnect();
+      const bucket = translationOverlayUpdaters.get(pageIndex);
+      if (bucket) {
+        bucket.delete(syncOverlay);
+        if (bucket.size === 0) {
+          translationOverlayUpdaters.delete(pageIndex);
+        }
+      }
+      overlay.remove();
+      host.classList.remove("reader__media-host--translatable");
+    },
+  };
+}
+
+function syncTranslationPanelInReader(readerEl?: HTMLElement | null): void {
+  const reader = readerEl ?? appRoot.querySelector<HTMLElement>(".reader");
+  if (!reader) return;
+  const existing = reader.querySelector(".reader__translation-panel");
+  if (!state.translationSettingsOpen) {
+    existing?.remove();
+    return;
+  }
+  const nextPanel = renderTranslationSettingsPanel(reader);
+  if (existing) {
+    existing.replaceWith(nextPanel);
+  } else {
+    reader.append(nextPanel);
+  }
+}
+
+function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
+  const card = document.createElement("article");
+  card.className = "mp-card reader__translation-panel";
+
+  const header = document.createElement("div");
+  header.className = "mp-card__header";
+  const title = document.createElement("div");
+  title.className = "mp-card__title";
+  title.textContent = "Translation settings";
+  header.append(title);
+  card.append(header);
+
+  const form = document.createElement("form");
+  form.className = "reader__translation-panel-body";
+
+  const endpointField = document.createElement("label");
+  endpointField.className = "reader__translation-field";
+  const endpointLabel = document.createElement("span");
+  endpointLabel.textContent = "OpenAI-compatible endpoint URL";
+  const endpointInput = document.createElement("input");
+  endpointInput.type = "url";
+  endpointInput.className = "mp-input";
+  endpointInput.value = state.translationSettings.endpoint;
+  endpointInput.placeholder = "http://macstudio:1234/v1";
+  endpointField.append(endpointLabel, endpointInput);
+
+  const modelField = document.createElement("label");
+  modelField.className = "reader__translation-field";
+  const modelLabel = document.createElement("span");
+  modelLabel.textContent = "Vision model";
+  const modelRow = document.createElement("div");
+  modelRow.className = "reader__translation-model-row";
+  const modelInput = document.createElement("input");
+  modelInput.type = "text";
+  modelInput.className = "mp-input";
+  modelInput.value = state.translationSettings.model;
+  const modelListId = "komika-translation-models";
+  modelInput.setAttribute("list", modelListId);
+  const datalist = document.createElement("datalist");
+  datalist.id = modelListId;
+  for (const id of state.translationAvailableModels) {
+    const opt = document.createElement("option");
+    opt.value = id;
+    datalist.append(opt);
+  }
+  const loadModelsBtn = makeButton(
+    state.translationModelsLoading ? "Loading…" : "Load models",
+    "mp-button--secondary mp-button--sm",
+    () => {
+      void (async () => {
+        if (state.translationModelsLoading) return;
+        state.translationModelsLoading = true;
+        loadModelsBtn.disabled = true;
+        loadModelsBtn.textContent = "Loading…";
+        try {
+          const res = await ComicService.ListTranslationModels(
+            endpointInput.value,
+            apiKeyInput.value
+          );
+          const list = res?.models ?? [];
+          state.translationAvailableModels = list;
+          datalist.replaceChildren();
+          for (const id of list) {
+            const opt = document.createElement("option");
+            opt.value = id;
+            datalist.append(opt);
+          }
+          showToast(`Loaded ${list.length} model${list.length === 1 ? "" : "s"}`, "success");
+        } catch (err) {
+          showToast(errMessage(err));
+        } finally {
+          state.translationModelsLoading = false;
+          loadModelsBtn.disabled = false;
+          loadModelsBtn.textContent = "Load models";
+        }
+      })();
+    },
+    { disabled: state.translationModelsLoading }
+  );
+  modelRow.append(modelInput, loadModelsBtn, datalist);
+  modelField.append(modelLabel, modelRow);
+
+  const langField = document.createElement("label");
+  langField.className = "reader__translation-field";
+  const langLabel = document.createElement("span");
+  langLabel.textContent = "Target language";
+  const langInput = document.createElement("input");
+  langInput.type = "text";
+  langInput.className = "mp-input";
+  langInput.value = state.translationSettings.targetLanguage;
+  langInput.placeholder = "Korean";
+  langField.append(langLabel, langInput);
+
+  const reasoningField = document.createElement("label");
+  reasoningField.className = "reader__translation-field";
+  const reasoningLabel = document.createElement("span");
+  reasoningLabel.textContent = "Reasoning mode";
+  const reasoningSelect = document.createElement("select");
+  reasoningSelect.className = "mp-select";
+  for (const opt of [
+    { value: "none", label: "Off (Fast)" },
+    { value: "default", label: "Model default" },
+  ]) {
+    const o = document.createElement("option");
+    o.value = opt.value;
+    o.textContent = opt.label;
+    if (opt.value === state.translationSettings.reasoningMode) o.selected = true;
+    reasoningSelect.append(o);
+  }
+  reasoningField.append(reasoningLabel, reasoningSelect);
+
+  const apiKeyField = document.createElement("label");
+  apiKeyField.className = "reader__translation-field";
+  const apiKeyLabel = document.createElement("span");
+  apiKeyLabel.textContent = "API key (optional)";
+  const apiKeyInput = document.createElement("input");
+  apiKeyInput.type = "password";
+  apiKeyInput.className = "mp-input";
+  apiKeyInput.value = state.translationSettings.apiKey;
+  apiKeyInput.placeholder = "Leave blank for local LM Studio";
+  apiKeyField.append(apiKeyLabel, apiKeyInput);
+
+  const prefetchField = document.createElement("label");
+  prefetchField.className = "reader__translation-field";
+  const prefetchLabel = document.createElement("span");
+  prefetchLabel.textContent = "Pre-translate ahead (pages)";
+  const prefetchInput = document.createElement("input");
+  prefetchInput.type = "number";
+  prefetchInput.min = "0";
+  prefetchInput.max = "10";
+  prefetchInput.step = "1";
+  prefetchInput.className = "mp-input";
+  prefetchInput.value = String(state.translationSettings.prefetchAhead);
+  const prefetchHint = document.createElement("span");
+  prefetchHint.className = "reader__translation-hint";
+  prefetchHint.textContent = "0 = current page only, 1–10 = pre-translate next pages in background";
+  prefetchField.append(prefetchLabel, prefetchInput, prefetchHint);
+
+  const hint = document.createElement("p");
+  hint.className = "reader__translation-hint";
+  hint.textContent = "Shortcuts: O toggles translation, hold P to peek original image.";
+
+  const cacheRow = document.createElement("div");
+  cacheRow.className = "reader__translation-cache-row";
+  const cacheStatsLabel = document.createElement("span");
+  cacheStatsLabel.className = "reader__translation-hint";
+  cacheStatsLabel.textContent = "Cached pages: loading…";
+  const formatCacheBytes = (bytes: number): string => {
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+    return `${Math.round(bytes / 1024)} KB`;
+  };
+  void ComicService.GetTranslationCacheStats()
+    .then((stats) => {
+      if (!stats) return;
+      cacheStatsLabel.textContent = `Cached pages: ${stats.entries} (${formatCacheBytes(stats.bytes)})`;
+    })
+    .catch(() => {
+      cacheStatsLabel.textContent = "Cached pages: unavailable";
+    });
+  const clearCacheBtn = makeButton("Clear cache", "mp-button--secondary mp-button--sm", () => {
+    void (async () => {
+      try {
+        await ComicService.ClearTranslationCache();
+        translationComicGeneration += 1;
+        translationQueue.length = 0;
+        translationActiveJob = null;
+        pageTranslations.clear();
+        pageTranslationStatus.clear();
+        pageTranslationErrors.clear();
+        notifyAllTranslationOverlays();
+        cacheStatsLabel.textContent = "Cached pages: 0 (0 KB)";
+        showToast("Translation cache cleared", "success");
+      } catch (err) {
+        showToast(errMessage(err));
+      }
+    })();
+  });
+  cacheRow.append(cacheStatsLabel, clearCacheBtn);
+
+  const actions = document.createElement("div");
+  actions.className = "reader__translation-panel-actions";
+  const closeBtn = makeButton("Close", "mp-button--ghost mp-button--sm", () => {
+    state.translationSettingsOpen = false;
+    syncTranslationPanelInReader(reader);
+  });
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "mp-button mp-button--primary mp-button--sm";
+  saveBtn.textContent = "Save";
+  actions.append(closeBtn, saveBtn);
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void (async () => {
+      const prevSig = translationConfigSignature(state.translationSettings);
+      const parsedAhead = Number.parseInt(prefetchInput.value, 10);
+      const candidate: TranslationSettings = {
+        enabled: state.translationSettings.enabled,
+        endpoint: endpointInput.value,
+        model: modelInput.value,
+        apiKey: apiKeyInput.value,
+        targetLanguage: langInput.value,
+        reasoningMode: reasoningSelect.value,
+        prefetchAhead: Number.isFinite(parsedAhead)
+          ? parsedAhead
+          : state.translationSettings.prefetchAhead,
+      };
+      try {
+        const saved = await ComicService.UpdateTranslationSettings(candidate);
+        if (saved) {
+          state.translationSettings = saved;
+          if (translationConfigSignature(saved) !== prevSig) {
+            translationComicGeneration += 1;
+            translationQueue.length = 0;
+            translationActiveJob = null;
+            pageTranslations.clear();
+            pageTranslationStatus.clear();
+            pageTranslationErrors.clear();
+          }
+        }
+        state.translationSettingsOpen = false;
+        syncTranslationPanelInReader(reader);
+        notifyAllTranslationOverlays();
+        if (state.translationSettings.enabled) {
+          scheduleTranslationsForCurrentView(false);
+        }
+        showToast("Translation settings saved", "success");
+      } catch (err) {
+        showToast(errMessage(err));
+      }
+    })();
+  });
+
+  form.append(
+    endpointField,
+    modelField,
+    langField,
+    reasoningField,
+    apiKeyField,
+    prefetchField,
+    hint,
+    cacheRow,
+    actions
+  );
+  card.append(form);
+  return card;
 }
 
 function decodePayloadData(data: string | null | undefined): Uint8Array {
@@ -688,7 +1389,10 @@ function attachMediaElement(
       const onLoad = (): void => {
         onSized({ width: img.naturalWidth, height: img.naturalHeight });
       };
+      let overlayCleanup: (() => void) | null = null;
       const onError = (): void => {
+        overlayCleanup?.();
+        overlayCleanup = null;
         const card = makeUnavailableMediaCard("This media is unavailable.", media.url);
         card.className = `${className} ${card.className}`;
         host.replaceChildren(card);
@@ -699,9 +1403,13 @@ function attachMediaElement(
       img.src = media.url;
       if (img.complete && img.naturalWidth > 0) onLoad();
       host.append(img);
+      const overlay = attachImageTranslationOverlay(host, media, pageIndex);
+      overlayCleanup = overlay.dispose;
       return {
         el: img,
         cleanup: () => {
+          overlayCleanup?.();
+          overlayCleanup = null;
           img.removeEventListener("load", onLoad);
           img.removeEventListener("error", onError);
         },
@@ -1053,8 +1761,11 @@ function attachMediaElement(
     const onLoad = (): void => {
       void captureSourcePixels();
     };
+    let overlayCleanup: (() => void) | null = null;
     const onError = (): void => {
       if (disposed) return;
+      overlayCleanup?.();
+      overlayCleanup = null;
       host.classList.remove("reader__media-host--hq");
       const card = makeUnavailableMediaCard("This media is unavailable.", media.url);
       card.className = `${className} ${card.className}`;
@@ -1068,10 +1779,14 @@ function attachMediaElement(
     if (img.complete && img.naturalWidth > 0) onLoad();
 
     host.append(canvas);
+    const overlay = attachImageTranslationOverlay(host, media, pageIndex);
+    overlayCleanup = overlay.dispose;
     return {
       el: canvas,
       cleanup: () => {
         disposed = true;
+        overlayCleanup?.();
+        overlayCleanup = null;
         if (hqTimer != null) {
           clearTimeout(hqTimer);
           hqTimer = null;
@@ -3378,6 +4093,47 @@ function renderReader(): HTMLElement {
   track.append(bar);
   progress.append(track);
 
+  const translationGroup = document.createElement("div");
+  translationGroup.className = "reader__translation-group";
+
+  const translateBtn = makeButton(
+    state.translationSettings.enabled ? "Translate ON" : "Translate",
+    `${state.translationSettings.enabled ? "mp-button--primary" : "mp-button--secondary"} mp-button--sm reader__translate-toggle`,
+    () => void toggleTranslationEnabled(),
+    { aria: "Toggle manga translation (O)" }
+  );
+  translateBtn.setAttribute("aria-pressed", String(state.translationSettings.enabled));
+  translateBtn.title = "Toggle manga translation (O) • Hold P to peek original";
+
+  const retranslateBtn = makeButton(
+    "Re-translate",
+    "mp-button--ghost mp-button--sm reader__retranslate-btn",
+    () => retranslateVisiblePages(),
+    { aria: "Re-translate current page" }
+  );
+  retranslateBtn.hidden = !state.translationSettings.enabled;
+
+  const translateSettingsBtn = makeButton(
+    "",
+    "mp-button--ghost mp-button--icon",
+    () => {
+      state.translationSettingsOpen = !state.translationSettingsOpen;
+      syncTranslationPanelInReader(view);
+    },
+    { iconOnly: true, aria: "Translation settings" }
+  );
+  translateSettingsBtn.append(
+    svgIcon(
+      '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.4-1.51 1z"/>'
+    )
+  );
+  translateSettingsBtn.title = "Translation settings";
+
+  const translationStatus = document.createElement("span");
+  translationStatus.className = "reader__translation-status";
+
+  translationGroup.append(translateBtn, retranslateBtn, translateSettingsBtn, translationStatus);
+
   controls.append(
     prev,
     pageForm,
@@ -3389,6 +4145,7 @@ function renderReader(): HTMLElement {
     zoomReset,
     zoomIn,
     dirBtn,
+    translationGroup,
     progress
   );
   toolbar.append(back, title, controls);
@@ -3443,6 +4200,12 @@ function renderReader(): HTMLElement {
   } else {
     mountSingleReader(stage, comic, mode, generation);
   }
+
+  if (state.translationPeekOriginal) {
+    view.classList.add("reader--peek-original");
+  }
+  syncTranslationPanelInReader(view);
+  updateToolbarTranslationStatus();
 
   return view;
 }
@@ -3554,6 +4317,10 @@ function mountSingleReader(
       if (mountedMedia === media) mountedMedia = null;
       attached.cleanup();
     };
+    if (state.translationSettings.enabled) {
+      scheduleTranslationsForCurrentView(false);
+    }
+    updateToolbarTranslationStatus();
   };
 
   const ro = new ResizeObserver(() => applyTransform());
@@ -3893,6 +4660,10 @@ function mountSpreadReader(
       } else {
         hostB.hidden = true;
       }
+      if (state.translationSettings.enabled) {
+        triggerAutoTranslationForVisiblePages(false);
+      }
+      updateToolbarTranslationStatus();
     } catch (err) {
       if (generation !== renderGeneration) return;
       showToast(errMessage(err));
@@ -4041,6 +4812,10 @@ function mountWebtoonReader(stage: HTMLElement, comic: Comic, generation: number
     if (stableTimer != null) window.clearTimeout(stableTimer);
     stableTimer = window.setTimeout(() => {
       queueProgress(index);
+      if (state.translationSettings.enabled) {
+        scheduleTranslationsForCurrentView(false);
+      }
+      updateToolbarTranslationStatus();
     }, 250);
   };
 
@@ -4208,6 +4983,8 @@ async function enterComic(comic: Comic): Promise<void> {
   renderGeneration += 1;
   state.comic = comic;
   state.webtoonPageRatios = new Map();
+  state.translationSettingsOpen = false;
+  state.translationPeekOriginal = false;
   resetManualTransform();
   lastPersistedProgress = comic.currentPage;
   pendingProgressIndex = null;
@@ -4223,6 +5000,8 @@ async function handleBackToLibrary(): Promise<void> {
   runReaderCleanup();
   await flushProgress();
   state.comic = null;
+  state.translationSettingsOpen = false;
+  state.translationPeekOriginal = false;
   clearPageCache();
   renderGeneration += 1;
   await refreshLibrary();
@@ -4364,6 +5143,28 @@ function onKeyDown(e: KeyboardEvent): void {
     if (state.comic) setToolbarCollapsed(!state.toolbarCollapsed);
     return;
   }
+  if (key === "Escape") {
+    if (state.translationSettingsOpen) {
+      e.preventDefault();
+      state.translationSettingsOpen = false;
+      syncTranslationPanelInReader();
+    }
+    return;
+  }
+  if (key === "o") {
+    if (state.comic) {
+      e.preventDefault();
+      void toggleTranslationEnabled();
+    }
+    return;
+  }
+  if (key === "p") {
+    if (state.comic && state.translationSettings.enabled && !e.repeat) {
+      e.preventDefault();
+      setTranslationPeekOriginal(true);
+    }
+    return;
+  }
 
   if (!state.comic) return;
   const mode = state.viewPreferences.mode;
@@ -4471,9 +5272,38 @@ async function refreshLibrary(): Promise<void> {
   }
 }
 
+function setTranslationPeekOriginal(active: boolean): void {
+  if (state.translationPeekOriginal === active) return;
+  state.translationPeekOriginal = active;
+  const reader = appRoot.querySelector(".reader");
+  if (reader instanceof HTMLElement) {
+    reader.classList.toggle("reader--peek-original", active);
+  }
+}
+
+function onKeyUp(e: KeyboardEvent): void {
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (key === "p") {
+    setTranslationPeekOriginal(false);
+  }
+}
+
+async function refreshTranslationSettings(): Promise<void> {
+  try {
+    const cfg = await ComicService.GetTranslationSettings();
+    if (cfg) {
+      state.translationSettings = cfg;
+    }
+  } catch {
+    // keep default settings if backend store unavailable
+  }
+}
+
 async function boot(): Promise<void> {
   appRoot.dataset.fileDropTarget = "";
   document.addEventListener("keydown", onKeyDown);
+  document.addEventListener("keyup", onKeyUp);
+  window.addEventListener("blur", () => setTranslationPeekOriginal(false));
   Events.On("files-dropped", (event: { data?: { files?: string[] } }) => {
     const files = event?.data?.files ?? [];
     if (files.length === 0) return;
@@ -4483,7 +5313,7 @@ async function boot(): Promise<void> {
     }
     void handleOpenPath(files[0]);
   });
-  await refreshLibrary();
+  await Promise.all([refreshLibrary(), refreshTranslationSettings()]);
   void refreshDesktopIntegration();
   const pending = await ComicService.ConsumePendingOpenPath();
   if (pending) void handleOpenPath(pending);

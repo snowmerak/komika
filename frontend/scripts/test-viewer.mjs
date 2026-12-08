@@ -11,6 +11,7 @@ const frontendRoot = join(__dirname, "..");
 const srcFile = join(frontendRoot, "src", "viewer.ts");
 const upscaleSrc = join(frontendRoot, "src", "upscale.ts");
 const xbrzSrc = join(frontendRoot, "src", "xbrz.ts");
+const translationSrc = join(frontendRoot, "src", "translation.ts");
 const require = createRequire(import.meta.url);
 
 function resolveTsc() {
@@ -29,6 +30,7 @@ try {
     srcFile,
     upscaleSrc,
     xbrzSrc,
+    translationSrc,
     "--target",
     "ES2020",
     "--module",
@@ -90,6 +92,11 @@ try {
     throw new Error(`compiled output missing: ${upscaleOut}`);
   }
   const upscale = await import(pathToFileURL(upscaleOut).href);
+  const translationOut = join(outDir, "translation.js");
+  if (!existsSync(translationOut)) {
+    throw new Error(`compiled output missing: ${translationOut}`);
+  }
+  const translation = await import(pathToFileURL(translationOut).href);
 
   const {
     loadViewPreferences,
@@ -1122,6 +1129,134 @@ try {
     }).action,
     "reencode"
   );
+
+  // Translation overlay helpers
+  assert.equal(translation.isTranslatableImageMime("image/jpeg"), true);
+  assert.equal(translation.isTranslatableImageMime("IMAGE/PNG"), true);
+  assert.equal(translation.isTranslatableImageMime("image/webp"), true);
+  assert.equal(translation.isTranslatableImageMime("image/gif"), false);
+  assert.equal(translation.isTranslatableImageMime("video/mp4"), false);
+  assert.equal(translation.isTranslatableImageMime("application/pdf"), false);
+
+  assert.deepEqual(
+    translation.normalizeBubbleRect({ x: -0.1, y: 0.2, width: 0.5, height: 0.9 }),
+    { x: 0, y: 0.2, width: 0.4, height: 0.8 }
+  );
+  assert.equal(
+    translation.normalizeBubbleRect({ x: 0.5, y: 0.5, width: 0.002, height: 0.1 }),
+    null
+  );
+  assert.equal(
+    translation.normalizeBubbleRect({ x: Number.NaN, y: 0, width: 0.2, height: 0.2 }),
+    null
+  );
+
+  const smallBoxFont = translation.estimateBubbleFontSize("안녕하세요 반갑습니다 정말 길고 긴 대사입니다", 60, 80);
+  const largeBoxFont = translation.estimateBubbleFontSize("야!", 180, 220);
+  assert.ok(smallBoxFont >= 9 && smallBoxFont <= 42);
+  assert.ok(largeBoxFont > smallBoxFont);
+
+  assert.equal(
+    translation.translationConfigSignature({
+      endpoint: "http://macstudio:1234/v1/",
+      model: " qwen4-35b-a3b-uncensored ",
+      targetLanguage: "Korean",
+      reasoningMode: "NONE",
+    }),
+    "http://macstudio:1234/v1|qwen4-35b-a3b-uncensored|Korean|none"
+  );
+
+  // Lookahead prefetch calculation
+  assert.deepEqual(
+    translation.computeTranslationPrefetchIndices({
+      visibleIndices: [0],
+      pageCount: 6,
+      prefetchAhead: 2,
+      isTranslatable: () => true,
+    }),
+    [1, 2]
+  );
+  // Double spread (RTL order [3, 2]) skips visible indices and picks next translatable still images
+  assert.deepEqual(
+    translation.computeTranslationPrefetchIndices({
+      visibleIndices: [3, 2],
+      pageCount: 9,
+      prefetchAhead: 3,
+      isTranslatable: (i) => i !== 4 && i !== 6,
+    }),
+    [5, 7, 8]
+  );
+  // Clamps at end of comic and respects prefetchAhead=0
+  assert.deepEqual(
+    translation.computeTranslationPrefetchIndices({
+      visibleIndices: [4],
+      pageCount: 6,
+      prefetchAhead: 5,
+      isTranslatable: () => true,
+    }),
+    [5]
+  );
+  assert.deepEqual(
+    translation.computeTranslationPrefetchIndices({
+      visibleIndices: [0],
+      pageCount: 6,
+      prefetchAhead: 0,
+      isTranslatable: () => true,
+    }),
+    []
+  );
+
+  // Priority queue picks visible jobs ahead of prefetch jobs
+  assert.equal(translation.nextTranslationQueueIndex([]), -1);
+  assert.equal(
+    translation.nextTranslationQueueIndex([
+      { priority: "prefetch" },
+      { priority: "prefetch" },
+      { priority: "visible" },
+    ]),
+    2
+  );
+  assert.equal(
+    translation.nextTranslationQueueIndex([
+      { priority: "prefetch" },
+      { priority: "prefetch" },
+    ]),
+    0
+  );
+
+  // Translation text normalization & auto-expand clamping
+  assert.equal(
+    translation.normalizeBubbleTranslationText("  이 자식,\n귀가   먹었냐!?\r\n더  다가오면 \n\n  끝이야  "),
+    "이 자식, 귀가 먹었냐!? 더 다가오면\n끝이야"
+  );
+  assert.equal(translation.normalizeBubbleTranslationText("  \n \r\n "), "");
+
+  // Auto-expand centered and clamped to left/right/top/bottom bounds
+  {
+    const expandedCenter = translation.computeExpandedBubbleRect({
+      base: { x: 0.4, y: 0.4, width: 0.05, height: 0.1 },
+      targetWidthPx: 200,
+      targetHeightPx: 150,
+      overlayWidthPx: 1000,
+      overlayHeightPx: 1000,
+    });
+    assert.ok(Math.abs(expandedCenter.width - 0.2) < 1e-6);
+    assert.ok(Math.abs(expandedCenter.height - 0.15) < 1e-6);
+    assert.ok(Math.abs(expandedCenter.x - 0.325) < 1e-6);
+    assert.ok(Math.abs(expandedCenter.y - 0.375) < 1e-6);
+
+    const clampedEdge = translation.computeExpandedBubbleRect({
+      base: { x: 0.92, y: 0.01, width: 0.05, height: 0.06 },
+      targetWidthPx: 600,
+      targetHeightPx: 600,
+      overlayWidthPx: 1000,
+      overlayHeightPx: 1000,
+    });
+    assert.ok(Math.abs(clampedEdge.width - 0.48) < 1e-6);
+    assert.ok(Math.abs(clampedEdge.height - 0.45) < 1e-6);
+    assert.ok(clampedEdge.x >= 0.005 && clampedEdge.x + clampedEdge.width <= 0.995 + 1e-6);
+    assert.ok(clampedEdge.y >= 0.005 && clampedEdge.y + clampedEdge.height <= 0.995 + 1e-6);
+  }
 
 
   console.log("test-viewer: ok");

@@ -39,6 +39,14 @@ type ComicService struct {
 	upscaleDecodedBytes int64
 	upscaleCacheClock   uint64
 
+	// VLM still-image speech-bubble translation store, client, and cache.
+	translationStore     *TranslationStore
+	translationDiskCache *TranslationDiskCache
+	translationClient    *http.Client
+	translationSem       chan struct{}
+	translationCache     map[translationCacheKey]*PageTranslation
+	translationInflight  map[translationCacheKey]*translationFlight
+
 	// Per-service loopback HTTP for Range media (WebKitGTK cannot use wails://).
 	mediaHTTPBase string
 	mediaHTTPSrv  *http.Server
@@ -51,10 +59,20 @@ func NewComicService() (*ComicService, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc := &ComicService{store: store}
+	tStore, err := NewTranslationStore()
+	if err != nil {
+		return nil, err
+	}
+	diskCache, _ := NewTranslationDiskCache()
+	svc := &ComicService{
+		store:                store,
+		translationStore:     tStore,
+		translationDiskCache: diskCache,
+	}
 	initStreamState(svc)
 	initTranscodeState(svc)
 	initUpscaleState(svc)
+	initTranslationState(svc)
 	return svc, nil
 }
 
@@ -64,6 +82,7 @@ func NewComicServiceWithStore(store *LibraryStore) *ComicService {
 	initStreamState(svc)
 	initTranscodeState(svc)
 	initUpscaleState(svc)
+	initTranslationState(svc)
 	return svc
 }
 

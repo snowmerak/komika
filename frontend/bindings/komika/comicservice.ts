@@ -22,6 +22,13 @@ export function ClearRecents(): $CancellablePromise<$models.LibraryState | null>
 }
 
 /**
+ * ClearTranslationCache cancels active translations and drops all cached page translations (memory and disk).
+ */
+export function ClearTranslationCache(): $CancellablePromise<void> {
+    return $Call.ByID(1654362802);
+}
+
+/**
  * ConsumePendingOpenPath returns and clears a path queued by OS open-with / second instance.
  * Empty string means none.
  */
@@ -75,6 +82,20 @@ export function GetTranscodedStream(index: number): $CancellablePromise<$models.
 }
 
 /**
+ * GetTranslationCacheStats returns the current entry count and byte size of the disk translation cache.
+ */
+export function GetTranslationCacheStats(): $CancellablePromise<$models.TranslationCacheStats | null> {
+    return $Call.ByID(3696630602);
+}
+
+/**
+ * GetTranslationSettings returns the persisted translation settings.
+ */
+export function GetTranslationSettings(): $CancellablePromise<$models.TranslationSettings | null> {
+    return $Call.ByID(1555880222);
+}
+
+/**
  * GetUpscaledStream renders a high-quality still-image viewport tile on the
  * bounded Go worker pool and returns it through the existing loopback HTTP path.
  */
@@ -87,6 +108,13 @@ export function GetUpscaledStream(req: $models.UpscaleRequest): $CancellableProm
  */
 export function InstallDesktopIntegration(): $CancellablePromise<$models.DesktopIntegrationStatus> {
     return $Call.ByID(301888413);
+}
+
+/**
+ * ListTranslationModels queries GET <endpoint>/models on an OpenAI-compatible server.
+ */
+export function ListTranslationModels(endpoint: string, apiKey: string): $CancellablePromise<$models.TranslationModelsResult | null> {
+    return $Call.ByID(765847621, endpoint, apiKey);
 }
 
 /**
@@ -126,6 +154,14 @@ export function OpenRecent(path: string): $CancellablePromise<$models.Comic | nu
 }
 
 /**
+ * PruneTranslationFlights cancels in-flight translations whose page index is not in keepIndices,
+ * allowing distant stale prefetches to yield the VLM worker slot when the reader jumps pages.
+ */
+export function PruneTranslationFlights(keepIndices: number[] | null): $CancellablePromise<void> {
+    return $Call.ByID(180747458, keepIndices);
+}
+
+/**
  * ReleasePageStream removes an active stream capability token.
  */
 export function ReleasePageStream(token: string): $CancellablePromise<void> {
@@ -154,8 +190,22 @@ export function SetProgress(index: number): $CancellablePromise<void> {
 }
 
 /**
+ * TranslatePage detects speech bubbles, transcribes original text, and translates a still image page.
+ */
+export function TranslatePage(index: number, force: boolean): $CancellablePromise<$models.PageTranslation | null> {
+    return $Call.ByID(723472385, index, force);
+}
+
+/**
  * UpdateLibrarySettings updates privacy/retention settings and returns a fresh snapshot.
  */
 export function UpdateLibrarySettings(settings: $models.LibrarySettings): $CancellablePromise<$models.LibraryState | null> {
     return $Call.ByID(4287182365, settings);
+}
+
+/**
+ * UpdateTranslationSettings validates and persists translation settings, invalidating cache on model/prompt config changes.
+ */
+export function UpdateTranslationSettings(settings: $models.TranslationSettings): $CancellablePromise<$models.TranslationSettings | null> {
+    return $Call.ByID(3263261073, settings);
 }
