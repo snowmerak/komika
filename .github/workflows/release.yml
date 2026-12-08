@@ -1,0 +1,140 @@
+name: Release Installers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing GitHub Release tag to attach installers to
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.goos }}/${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            arch: amd64
+            docker_arch: amd64
+          - goos: linux
+            arch: arm64
+            docker_arch: arm64
+          - goos: windows
+            arch: amd64
+            docker_arch: amd64
+          - goos: windows
+            arch: arm64
+            docker_arch: amd64
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Set up QEMU for arm64
+        if: matrix.docker_arch == 'arm64'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build komika-package image
+        uses: docker/build-push-action@v6
+        with:
+          context: build/docker
+          file: build/docker/Dockerfile.package
+          platforms: linux/${{ matrix.docker_arch }}
+          tags: komika-package:${{ matrix.docker_arch }}
+          load: true
+          cache-from: type=gha,scope=komika-package-${{ matrix.docker_arch }}
+          cache-to: type=gha,mode=max,scope=komika-package-${{ matrix.docker_arch }}
+
+      - name: Build installers inside packaging container
+        run: |
+          set -euo pipefail
+          mkdir -p bin release-assets
+          docker run --rm \
+            --platform "linux/${{ matrix.docker_arch }}" \
+            -v "$PWD:/src" \
+            -w /src \
+            -e APPIMAGE_EXTRACT_AND_RUN=1 \
+            -e GOARCH="${{ matrix.arch }}" \
+            -e GIT_COMMITTER_NAME="Komika" \
+            -e GIT_COMMITTER_EMAIL="komika@users.noreply.github.com" \
+            "komika-package:${{ matrix.docker_arch }}" \
+            komika-package "${{ matrix.goos }}" "${{ matrix.arch }}"
+
+      - name: Stage installer artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" bin release-assets build/linux/appimage 2>/dev/null || true
+          shopt -s nullglob
+          if [ "${{ matrix.goos }}" = "linux" ]; then
+            files=(bin/*.AppImage bin/*.deb bin/*.rpm bin/*.pkg.tar.zst)
+            if [ "${#files[@]}" -eq 0 ]; then
+              echo "No Linux installer packages found in bin/" >&2
+              ls -la bin >&2
+              exit 1
+            fi
+            cp -v "${files[@]}" release-assets/
+          else
+            installer="bin/komika-${{ matrix.arch }}-installer.exe"
+            if [ ! -f "$installer" ]; then
+              echo "Missing Windows installer: $installer" >&2
+              ls -la bin >&2
+              exit 1
+            fi
+            cp -v "$installer" release-assets/
+          fi
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.goos }}-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  attach-release:
+    name: Attach installers to GitHub Release
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and upload to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum -- * > SHA256SUMS.txt
+          )
+          ls -lh release-assets
+          gh release upload "$RELEASE_TAG" release-assets/* --clobber
