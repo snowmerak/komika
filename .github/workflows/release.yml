@@ -92,7 +92,29 @@ jobs:
               ls -la bin >&2
               exit 1
             fi
-            cp -v "${files[@]}" release-assets/
+            for f in "${files[@]}"; do
+              base="$(basename "$f")"
+              case "$base" in
+                *.AppImage)
+                  cp -v "$f" "release-assets/$base"
+                  ;;
+                *.pkg.tar.zst)
+                  stem="${base%.pkg.tar.zst}"
+                  if [[ "$stem" != *"-${{ matrix.arch }}" ]]; then
+                    base="${stem}-${{ matrix.arch }}.pkg.tar.zst"
+                  fi
+                  cp -v "$f" "release-assets/$base"
+                  ;;
+                *.deb|*.rpm)
+                  ext="${base##*.}"
+                  stem="${base%.*}"
+                  if [[ "$stem" != *"-${{ matrix.arch }}" ]]; then
+                    base="${stem}-${{ matrix.arch }}.${ext}"
+                  fi
+                  cp -v "$f" "release-assets/$base"
+                  ;;
+              esac
+            done
           else
             installer="bin/komika-${{ matrix.arch }}-installer.exe"
             if [ ! -f "$installer" ]; then
@@ -137,4 +159,4 @@ jobs:
             sha256sum -- * > SHA256SUMS.txt
           )
           ls -lh release-assets
-          gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          gh release upload "$RELEASE_TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
