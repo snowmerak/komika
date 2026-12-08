@@ -2,15 +2,26 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
-const translationBatchEventName = "translation-batch-progress"
+const (
+	translationBatchEventName = "translation-batch-progress"
+	batchQueueSchemaVersion   = 1
+)
+
+type persistedBatchQueue struct {
+	SchemaVersion int              `json:"schemaVersion"`
+	Items         []BatchQueueItem `json:"items"`
+}
 
 // BatchQueueItem describes a pending archive queued for background translation.
 type BatchQueueItem struct {
@@ -194,6 +205,7 @@ func (s *ComicService) EnqueueArchiveTranslations(paths []string) (*BatchTransla
 			if addedCount > 0 {
 				s.batchStatus.TotalJobs += addedCount
 				s.batchStatus.Queue = cloneBatchQueue(s.batchQueue)
+				s.persistBatchQueueLocked()
 			}
 			stCopy := cloneBatchStatus(s.batchStatus)
 			s.batchMu.Unlock()
@@ -225,6 +237,7 @@ func (s *ComicService) EnqueueArchiveTranslations(paths []string) (*BatchTransla
 		s.batchWorkerCancel = workerCancel
 		s.batchItemCancel = nil
 		s.batchDone = done
+		s.persistBatchQueueLocked()
 		s.batchMu.Unlock()
 
 		handedOff := firstSrc
@@ -273,6 +286,7 @@ func (s *ComicService) RemoveQueuedArchiveTranslation(path string) BatchTranslat
 				s.batchStatus.TotalJobs = minJobs
 			}
 			s.batchStatus.Queue = cloneBatchQueue(s.batchQueue)
+			s.persistBatchQueueLocked()
 		}
 	}
 	st := cloneBatchStatus(s.batchStatus)
@@ -311,6 +325,7 @@ func (s *ComicService) CancelBatchTranslation() BatchTranslationStatus {
 		}
 		changed = true
 	}
+	s.persistBatchQueueLocked()
 	st := cloneBatchStatus(s.batchStatus)
 	s.batchMu.Unlock()
 
@@ -396,6 +411,7 @@ func (s *ComicService) runBatchWorker(
 			s.batchStatus.Failed = 0
 			s.batchStatus.LastError = ""
 			s.batchStatus.Queue = cloneBatchQueue(s.batchQueue)
+			s.persistBatchQueueLocked()
 			s.batchMu.Unlock()
 
 			nextSrc, openErr := openPageSource(popped.Path)
@@ -436,6 +452,7 @@ func (s *ComicService) runBatchWorker(
 			s.batchWorkerCancel = nil
 			s.batchDone = nil
 		}
+		s.persistBatchQueueLocked()
 		copySt := cloneBatchStatus(s.batchStatus)
 		finalStatus = &copySt
 	}
@@ -444,6 +461,129 @@ func (s *ComicService) runBatchWorker(
 	if finalStatus != nil {
 		emitBatchTranslationProgress(*finalStatus)
 	}
+}
+
+// persistBatchQueueLocked atomically writes the active + waiting queue to disk, or removes the file when idle/canceled.
+// Caller must hold s.batchMu.
+func (s *ComicService) persistBatchQueueLocked() {
+	if s.batchQueuePath == "" {
+		return
+	}
+	var items []BatchQueueItem
+	if s.batchStatus.Running && !s.batchStatus.Canceled && s.batchStatus.Archive != "" {
+		items = make([]BatchQueueItem, 0, 1+len(s.batchQueue))
+		items = append(items, BatchQueueItem{
+			Path:  s.batchStatus.Archive,
+			Title: s.batchStatus.Title,
+		})
+		items = append(items, s.batchQueue...)
+	}
+	if len(items) == 0 {
+		_ = os.Remove(s.batchQueuePath)
+		return
+	}
+	dir := filepath.Dir(s.batchQueuePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	data, err := json.MarshalIndent(persistedBatchQueue{
+		SchemaVersion: batchQueueSchemaVersion,
+		Items:         items,
+	}, "", "  ")
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, "translation-queue-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpName, s.batchQueuePath); err != nil {
+		return
+	}
+	cleanup = false
+}
+
+// resumePersistedBatchTranslation loads any unfinished disk-persisted batch queue and resumes it in the background.
+func (s *ComicService) resumePersistedBatchTranslation() (*BatchTranslationStatus, error) {
+	store, err := s.ensureTranslationStore()
+	if err != nil {
+		return nil, err
+	}
+
+	s.batchMu.Lock()
+	if s.batchResumed || s.batchDone != nil {
+		s.batchMu.Unlock()
+		return nil, nil
+	}
+	s.batchResumed = true
+	queuePath := s.batchQueuePath
+	s.batchMu.Unlock()
+
+	if queuePath == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(queuePath)
+	if err != nil {
+		return nil, nil
+	}
+	var disk persistedBatchQueue
+	if err := json.Unmarshal(data, &disk); err != nil || disk.SchemaVersion != batchQueueSchemaVersion || len(disk.Items) == 0 {
+		_ = os.Remove(queuePath)
+		return nil, nil
+	}
+
+	cfg := store.Get()
+	if strings.TrimSpace(cfg.Endpoint) == "" || strings.TrimSpace(cfg.Model) == "" {
+		return nil, nil
+	}
+
+	validPaths := make([]string, 0, len(disk.Items))
+	seen := make(map[string]struct{}, len(disk.Items))
+	for _, item := range disk.Items {
+		trimmed := strings.TrimSpace(item.Path)
+		if trimmed == "" {
+			continue
+		}
+		canonical, err := canonicalizePath(trimmed)
+		if err != nil {
+			continue
+		}
+		src, err := openPageSource(canonical)
+		if err != nil {
+			continue
+		}
+		resolved := src.Path()
+		_ = src.Close()
+		if _, dup := seen[resolved]; dup {
+			continue
+		}
+		seen[resolved] = struct{}{}
+		validPaths = append(validPaths, resolved)
+	}
+
+	if len(validPaths) == 0 {
+		_ = os.Remove(queuePath)
+		return nil, nil
+	}
+	return s.EnqueueArchiveTranslations(validPaths)
 }
 
 func (s *ComicService) translateSingleArchive(

@@ -53,6 +53,8 @@ type ComicService struct {
 	batchNextID       uint64
 	batchStatus       BatchTranslationStatus
 	batchQueue        []BatchQueueItem
+	batchQueuePath    string
+	batchResumed      bool
 	batchWorkerCancel context.CancelFunc
 	batchItemCancel   context.CancelFunc
 	batchDone         chan struct{}

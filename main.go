@@ -80,6 +80,8 @@ func main() {
 		requestOpenPath(p)
 	}
 
+	_, _ = comicService.resumePersistedBatchTranslation()
+
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
 	}

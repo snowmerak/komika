@@ -968,6 +968,121 @@ func TestGetCachedPageTranslationNoUpstreamCall(t *testing.T) {
 	}
 }
 
+func TestBatchQueuePersistenceAndAutoResume(t *testing.T) {
+	var blockMode atomic.Bool
+	blockMode.Store(true)
+	enteredBlock := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if blockMode.Load() {
+			select {
+			case enteredBlock <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"bubbles":[{"bbox_2d":[100,100,800,800],"source":"テスト","translation":"재개 번역"}]}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+	defer srv.CloseClientConnections()
+
+	dir := t.TempDir()
+	store1, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc1 := NewComicServiceWithStore(store1)
+	if _, err := svc1.UpdateTranslationSettings(TranslationSettings{
+		Enabled:        true,
+		Endpoint:       srv.URL + "/v1",
+		Model:          "qwen4-35b-a3b-uncensored",
+		TargetLanguage: "Korean",
+		ReasoningMode:  "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	q1 := makeBatchTestCBZ(t, "resume1.cbz", []uint8{15}, false)
+	q2 := makeBatchTestCBZ(t, "resume2.cbz", []uint8{45, 75}, false)
+
+	st1, err := svc1.EnqueueArchiveTranslations([]string{q1, q2})
+	if err != nil {
+		t.Fatalf("EnqueueArchiveTranslations failed: %v", err)
+	}
+	select {
+	case <-enteredBlock:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for blocked worker")
+	}
+
+	queueFile := filepath.Join(dir, "translation-queue.json")
+	rawQueue, err := os.ReadFile(queueFile)
+	if err != nil {
+		t.Fatalf("expected persisted queue file %s: %v", queueFile, err)
+	}
+	var disk persistedBatchQueue
+	if err := json.Unmarshal(rawQueue, &disk); err != nil {
+		t.Fatalf("invalid queue JSON: %v", err)
+	}
+	if disk.SchemaVersion != batchQueueSchemaVersion || len(disk.Items) != 2 || disk.Items[0].Path != q1 || disk.Items[1].Path != q2 {
+		t.Fatalf("unexpected persisted queue contents: %+v", disk)
+	}
+
+	// Cancel removes the persisted queue file cleanly.
+	_ = svc1.CancelBatchTranslation()
+	_ = waitBatchDone(t, svc1, st1.JobID)
+	if _, err := os.Stat(queueFile); !os.IsNotExist(err) {
+		t.Fatalf("expected queue file removed after cancel, got stat err=%v", err)
+	}
+
+	// Simulate an ungraceful shutdown with a stale nonexistent entry + q1 + q2 on disk.
+	disk.Items = append([]BatchQueueItem{{Path: filepath.Join(dir, "missing.cbz"), Title: "missing"}}, disk.Items...)
+	rawWithMissing, err := json.MarshalIndent(disk, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(queueFile, rawWithMissing, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	blockMode.Store(false)
+	store2, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc2 := NewComicServiceWithStore(store2)
+	resumed, err := svc2.resumePersistedBatchTranslation()
+	if err != nil {
+		t.Fatalf("resumePersistedBatchTranslation failed: %v", err)
+	}
+	if resumed == nil || !resumed.Running || resumed.TotalJobs != 2 || resumed.Archive != q1 {
+		t.Fatalf("unexpected resumed batch status: %+v", resumed)
+	}
+
+	done := waitBatchDone(t, svc2, resumed.JobID)
+	if done.Running || done.Canceled || done.CompletedJobs != 2 || done.TotalJobs != 2 || done.Archive != q2 || done.Translated != 2 || done.Failed != 0 {
+		t.Fatalf("unexpected completed resumed batch status: %+v", done)
+	}
+	if _, err := os.Stat(queueFile); !os.IsNotExist(err) {
+		t.Fatalf("expected queue file removed once resumed queue finishes, got stat err=%v", err)
+	}
+
+	// Re-running resumePersistedBatchTranslation must be an idempotent no-op.
+	again, err := svc2.resumePersistedBatchTranslation()
+	if err != nil || again != nil {
+		t.Fatalf("expected second resume call to be a no-op, got status=%+v err=%v", again, err)
+	}
+}
+
 func TestLiveMacstudioTranslation(t *testing.T) {
 	if os.Getenv("KOMIKA_LIVE_VLM_TEST") != "1" {
 		t.Skip("set KOMIKA_LIVE_VLM_TEST=1 to run live macstudio VLM integration test")

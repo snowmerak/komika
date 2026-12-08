@@ -102,6 +102,22 @@ func initTranslationState(s *ComicService) {
 			s.translationStore = store
 		}
 	}
+	if s.batchQueuePath == "" {
+		var dir string
+		switch {
+		case s.translationStore != nil && s.translationStore.path != "":
+			dir = filepath.Dir(s.translationStore.path)
+		case s.store != nil && s.store.path != "":
+			dir = filepath.Dir(s.store.path)
+		default:
+			if cfg, err := os.UserConfigDir(); err == nil {
+				dir = filepath.Join(cfg, "komika")
+			} else {
+				dir = os.TempDir()
+			}
+		}
+		s.batchQueuePath = filepath.Join(dir, "translation-queue.json")
+	}
 	if s.translationDiskCache == nil {
 		if s.store != nil && s.store.path != "" {
 			if dc, err := NewTranslationDiskCacheAt(filepath.Join(filepath.Dir(s.store.path), "translation-cache"), 0, 0); err == nil {
