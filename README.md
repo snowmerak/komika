@@ -10,7 +10,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 - Open **CBZ/ZIP**, **CBR/RAR**, **CB7/7z** archives, media folders, or a single image/GIF/video/audio/**PDF**/**Markdown** file
 - Natural page order for images (PNG, JPEG, WebP, GIF), playable video (WebM, MP4, MOV), audio (MP3, M4A, AAC, OGG, Opus, WAV), multi-page **PDF**, and **Markdown** (`.md` / `.markdown`)
-- Drag-and-drop one file or folder onto the window to open
+- Drag-and-drop one file or folder onto the window to open, or drop multiple archives/folders to enqueue batch translation
 - Pages up to **32 MiB** use in-memory RPC; larger media uses same-origin streaming. CBZ/ZIP pages reuse one random-access index, while RAR/7z RPC pages are demand-extracted once into a per-open **1 GiB** disk read cache and reused. Archive members streamed for seeking retain both **2 GiB** per-entry and active-comic aggregate temp-cache limits. Temporary caches are removed when the work is closed. Deleting or moving an opened source makes uncached content unavailable.
 - The reader preloads and retains a **±10 page** window around the active page (complete spreads in double-page modes); video, audio, and non-PDF stream pages remain visible-only.
 - **PDF**: each page is a reader page (pdf.js canvas); unreadable PDFs inside multi-entry sources are skipped
@@ -25,7 +25,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 - Double-click the reader title/toolbar chrome to maximize or restore the window
 - Collapse the reader toolbar (floating toggle or `T`); remembered in `localStorage`
 - Keyboard shortcuts for navigation and mode switching
-- Automatic still-image speech-bubble translation & typesetting overlay via an OpenAI-compatible Vision LLM (separate **Show** `O` and **Auto** toggles, hold `P` to peek original), configurable `0–10` page lookahead pre-translation, whole-archive & multi-archive FIFO batch queue (`Shift+O`), and a bounded **1 GiB / 100,000-entry** sharded content-addressed disk translation cache
+- Automatic still-image speech-bubble translation & typesetting overlay via an OpenAI-compatible Vision LLM (separate **Show** `O` and **Auto** toggles, hold `P` to peek original), configurable `0–10` page lookahead pre-translation, whole-archive & multi-archive FIFO batch queue (`Shift+O`) with disk persistence and startup auto-resume, and a bounded **1 GiB / 100,000-entry** sharded content-addressed disk translation cache
 - Per-work resume progress
 
 ### Library & privacy
@@ -215,7 +215,7 @@ wails3 task test
 
 Bindings and the production frontend bundle are regenerated as part of `wails3 task build`.
 
-Fixtures under `testdata/reader-fixture/` and `testdata/media-fixture/` cover still images, animated GIF, and short WebM/MP4/MOV samples as folder, CBZ, 7z, and CBR sources. `testdata/docs-fixture/` holds sample PDF and Markdown. Standalone media/document files open as one-page (or multi-page PDF) **Media** sources. Video/audio: host WebView codecs first (Linux WebKitGTK needs **GStreamer** libav + good/bad/ugly for H.264/AAC — installed as package **depends** on deb/rpm). Fallback: system **ffmpeg** transcoder (`PATH` / `$FFMPEG` / common paths; small clips ≤12 MiB may use bundled **ffmpeg.wasm**). If WebView fails while VLC works, install GStreamer libav/good (and ffmpeg); AppImage builds can still miss host plugins — then use host `ffmpeg` fallback or a native `.deb`. Encrypted and multi-volume archives are not supported. Dropping multiple files is rejected with a toast.
+Fixtures under `testdata/reader-fixture/` and `testdata/media-fixture/` cover still images, animated GIF, and short WebM/MP4/MOV samples as folder, CBZ, 7z, and CBR sources. `testdata/docs-fixture/` holds sample PDF and Markdown. Standalone media/document files open as one-page (or multi-page PDF) **Media** sources. Video/audio: host WebView codecs first (Linux WebKitGTK needs **GStreamer** libav + good/bad/ugly for H.264/AAC — installed as package **depends** on deb/rpm). Fallback: system **ffmpeg** transcoder (`PATH` / `$FFMPEG` / common paths; small clips ≤12 MiB may use bundled **ffmpeg.wasm**). If WebView fails while VLC works, install GStreamer libav/good (and ffmpeg); AppImage builds can still miss host plugins — then use host `ffmpeg` fallback or a native `.deb`. Encrypted and multi-volume archives are not supported. Dropping multiple archives or folders enqueues them into the persistent batch translation queue.
 
 ## Project layout
 
@@ -228,14 +228,21 @@ Fixtures under `testdata/reader-fixture/` and `testdata/media-fixture/` cover st
 | `media_stream.go` | Same-origin media streaming and temp extraction limits |
 | `media_transcode.go` | ffmpeg fallback transcode cache for unsupported WebView codecs |
 | `library_store.go` | Recent list, settings, TTL, atomic JSON |
+| `translation_settings.go` | Translation Show/Auto config, endpoint/model settings, atomic JSON |
+| `page_translation.go` | VLM speech-bubble detection, OCR, translation, and cache-only lookup |
+| `translation_cache.go` | 1 GiB / 100k 2-hex-char sharded persistent disk cache (LRU) |
+| `translation_batch.go` | Multi-archive FIFO batch translation queue, persistence, and startup resume |
 | `frontend/src/main.ts` | Library UI + mode-aware reader |
 | `frontend/src/viewer.ts` | Pure view math (scale, pan, spreads, cache, media kinds) |
+| `frontend/src/translation.ts` | Speech-bubble typesetting layout, wrapping, auto-expand, and queue helpers |
 | `frontend/src/pdf_render.ts` | pdf.js document cache and per-page canvas attach |
 | `image_upscale.go` | Bounded Go worker path plus a five-page decoded-image LRU for high-quality viewport tiles served through loopback media streams |
 | `frontend/src/upscale.ts` | Pure viewport-tile filters used by the Web Worker fallback and xBRZ |
 | `frontend/src/upscale_worker.ts` | Off-main-thread xBRZ and host-fallback image scaling |
-| `frontend/src/style.css` | Reader/library styles (Merak tokens) |
+| `frontend/src/theme.css` | Komika Sumi Darkroom design tokens and UI primitives |
+| `frontend/src/style.css` | Reader, library, and speech-bubble overlay layout styles |
 | `frontend/bindings/` | Generated Wails TypeScript bindings |
+| `site/` | Marketing landing page (Cloudflare Pages, Sumi Darkroom theme) |
 | `testdata/` | Reader fixtures |
 
 ## Keyboard (reader)

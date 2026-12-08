@@ -11,7 +11,7 @@ CBZ/ZIP、CBR/RAR、CB7/7z アーカイブ、画像/動画/音声: ホスト Web
 ### 閲覧
 - **CBZ/ZIP**、**CBR/RAR**、**CB7/7z** アーカイブ、メディアフォルダ、または単一の画像/GIF/動画/音声/**PDF**/**Markdown** を開く
 - 自然順のページ並び: 画像（PNG、JPEG、WebP、GIF）、再生可能な動画（WebM、MP4、MOV）、音声（MP3、M4A、AAC、OGG、Opus、WAV）、複数ページ **PDF**、**Markdown**（`.md` / `.markdown`）
-- ファイル/フォルダを 1 つドラッグ＆ドロップして開く
+- ファイル/フォルダを 1 つドラッグ＆ドロップして開くか、複数アーカイブ/フォルダをまとめてドロップして一括翻訳キューに追加
 - **32 MiB** 以下のページはメモリ RPC、それより大きいメディアは same-origin ストリーミング。CBZ/ZIP は単一のランダムアクセスインデックスから直接読み込み、RAR/7z の RPC ページは要求時に一度だけ展開して作品ごとの **1 GiB** 読み込みキャッシュで再利用します。シーク用ストリームの一時展開はエントリ単位・開いている作品の合計とも **2 GiB** 制限で、作品を閉じると一時キャッシュを削除します。開いたソースを削除/移動すると未キャッシュのコンテンツは利用できません。
 - リーダーはアクティブページの前後 **±10 ページ**をプリロードして保持します。見開きモードでは完全なスプレッドを維持し、動画・音声・PDF 以外のストリームページは表示中の項目だけを保持します。
 - **PDF**: 各ページがリーダーページ（pdf.js キャンバス）；複数エントリソース内の読めない PDF はスキップ
@@ -26,7 +26,7 @@ CBZ/ZIP、CBR/RAR、CB7/7z アーカイブ、画像/動画/音声: ホスト Web
 - リーダーのタイトル/ツールバー余白をダブルクリックしてウィンドウ最大化/復元
 - リーダーツールバーを折りたたむ（フローティングトグルまたは `T`）；`localStorage` に記憶
 - 移動・モード切替のキーボードショートカット
-- OpenAI 互換 Vision LLM による静止画の吹き出し翻訳・写植オーバーレイ（**表示 `Show`** `O` / **自動 `Auto`** トグル分離、`P` 長押しで原画表示）、`0–10` ページの先読み翻訳、複数アーカイブ FIFO 一括翻訳キュー（`Shift+O`）、**1 GiB / 100,000件** シャード型永続ディスク翻訳キャッシュ
+- OpenAI 互換 Vision LLM による静止画の吹き出し翻訳・写植オーバーレイ（**表示 `Show`** `O` / **自動 `Auto`** トグル分離、`P` 長押しで原画表示）、`0–10` ページの先読み翻訳、ディスク永続化・起動時自動再開対応の複数アーカイブ FIFO 一括翻訳キュー（`Shift+O`）、**1 GiB / 100,000件** シャード型永続ディスク翻訳キャッシュ
 - 作品ごとの続きから再開
 
 ### ライブラリとプライバシー
@@ -228,14 +228,21 @@ gst-inspect-1.0 avdec_h264 >/dev/null && gst-inspect-1.0 avdec_aac >/dev/null &&
 | `media_stream.go` | same-origin メディアストリーミングと一時展開上限 |
 | `media_transcode.go` | WebView 非対応コーデック向け ffmpeg フォールバック変換キャッシュ |
 | `library_store.go` | 最近リスト、設定、TTL、原子的 JSON |
+| `translation_settings.go` | 翻訳表示（`Show`）/自動（`Auto`）設定、エンドポイント・モデル設定、原子的 JSON |
+| `page_translation.go` | VLM 吹き出し検出・OCR・翻訳およびキャッシュ専用参照 |
+| `translation_cache.go` | 1 GiB / 100k 2文字16進シャード型永続ディスクキャッシュ（LRU） |
+| `translation_batch.go` | 複数アーカイブ FIFO 一括翻訳キュー、ディスク永続化、起動時自動再開 |
 | `frontend/src/main.ts` | ライブラリ UI + モード別リーダー |
 | `frontend/src/viewer.ts` | 純ビュー演算（スケール、パン、見開き、キャッシュ、メディア種別） |
+| `frontend/src/translation.ts` | 吹き出し写植レイアウト、自動折り返し・拡張、キュー補助関数 |
 | `frontend/src/pdf_render.ts` | pdf.js ドキュメントキャッシュとページキャンバス接続 |
 | `image_upscale.go` | 高品質タイル向けの制限付き並列 Go ワーカーと 5 ページのデコード LRU |
 | `frontend/src/upscale.ts` | Web Worker フォールバックと xBRZ 用の純タイルフィルタ |
 | `frontend/src/upscale_worker.ts` | UI スレッド外で動く NoHalo・xBRZ・フォールバックスケーリング |
-| `frontend/src/style.css` | リーダー/ライブラリ用スタイル（Merak トークン） |
+| `frontend/src/theme.css` | Komika Sumi Darkroom デザイントークンと UI プリミティブ |
+| `frontend/src/style.css` | リーダー・ライブラリ・吹き出しオーバーレイ用レイアウトスタイル |
 | `frontend/bindings/` | 生成された Wails TypeScript バインディング |
+| `site/` | マーケティングランディングページ（Cloudflare Pages、Sumi Darkroom テーマ） |
 | `testdata/` | リーダー用フィクスチャ |
 
 ## キーボード（リーダー）

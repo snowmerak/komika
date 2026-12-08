@@ -6,8 +6,11 @@
 
 body {
   color: var(--mp-text-primary);
-  font-family: var(--font-sans, "Segoe UI", system-ui, sans-serif);
+  font-family: var(--font-sans);
   line-height: 1.55;
+  background:
+    radial-gradient(64rem 28rem at 14% -6%, rgba(240, 140, 66, 0.09), transparent 66%),
+    var(--mp-bg-canvas);
 }
 
 .site-skip {
@@ -17,8 +20,8 @@ body {
   z-index: 100;
   padding: 0.5rem 0.75rem;
   border-radius: var(--radius-md);
-  background: var(--mp-accent-strong);
-  color: var(--mp-text-inverse);
+  background: var(--mp-accent-line);
+  color: var(--mp-accent-ink);
   font-weight: 650;
 }
 
@@ -125,8 +128,8 @@ body {
   inset: 12% 8%;
   border-radius: 50%;
   background:
-    radial-gradient(circle at 35% 35%, rgb(from var(--mp-accent-200) r g b / 0.28), transparent 58%),
-    radial-gradient(circle at 70% 65%, rgb(from var(--mp-accent-500) r g b / 0.16), transparent 55%);
+    radial-gradient(circle at 35% 35%, rgba(240, 140, 66, 0.26), transparent 58%),
+    radial-gradient(circle at 70% 65%, rgba(247, 160, 94, 0.14), transparent 55%);
   filter: blur(8px);
   pointer-events: none;
 }
@@ -135,10 +138,10 @@ body {
   position: relative;
   width: min(100%, 420px);
   height: auto;
-  filter: drop-shadow(0 18px 40px rgb(0 0 0 / 0.35));
+  filter: drop-shadow(0 18px 40px rgb(0 0 0 / 0.42));
 }
 
-/* Brand art is drawn for light canvases — lift it on dark Merak surfaces. */
+/* Brand art is drawn for light canvases — lift it cleanly on darkroom surfaces. */
 .site-hero__logo,
 .site-nav__mark,
 .site-footer__brand img {
@@ -198,10 +201,11 @@ body {
 }
 
 .site-code {
-  padding: 0.1em 0.35em;
+  padding: 0.1em 0.38em;
   border-radius: 6px;
   background: var(--mp-bg-inset);
-  color: var(--mp-accent-soft);
+  border: 1px solid var(--mp-line-soft);
+  color: #f4b684;
 }
 
 .site-section--get {

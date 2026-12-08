@@ -11,7 +11,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 ### 읽기
 - **CBZ/ZIP**, **CBR/RAR**, **CB7/7z** 아카이브, 미디어 폴더, 또는 단일 이미지/GIF/동영상/오디오/**PDF**/**Markdown** 열기
 - 자연 정렬 페이지 순서: 이미지(PNG, JPEG, WebP, GIF), 재생 가능한 동영상(WebM, MP4, MOV), 오디오(MP3, M4A, AAC, OGG, Opus, WAV), 다중 페이지 **PDF**, **Markdown**(`.md` / `.markdown`)
-- 파일/폴더 하나 드래그 앤 드롭으로 열기
+- 파일/폴더 하나를 드래그 앤 드롭하면 바로 열고, 여러 아카이브/폴더를 한꺼번에 드롭하면 일괄 번역 큐에 추가
 - **32 MiB** 이하 페이지는 메모리 RPC, 더 큰 미디어는 same-origin 스트리밍. CBZ/ZIP은 하나의 랜덤 액세스 인덱스로 직접 읽고, RAR/7z RPC 페이지는 요청 시 한 번 추출해 작품별 **1 GiB** 읽기 캐시에서 재사용합니다. 시크용 스트림 임시 추출은 항목당·활성 작품 합산 모두 **2 GiB** 제한이며 작품을 닫으면 임시 캐시를 제거합니다. 연 소스를 삭제/이동하면 아직 캐시되지 않은 콘텐츠는 사용할 수 없습니다.
 - 리더는 활성 페이지 주변 **±10 페이지**를 프리로드하고 유지합니다. 양면 모드는 완전한 스프레드를 보존하며 동영상·오디오·PDF가 아닌 스트림 페이지는 현재 보이는 항목만 유지합니다.
 - **PDF**: 각 페이지가 리더 페이지(pdf.js 캔버스); 다중 엔트리 소스 안 읽을 수 없는 PDF는 건너뜀
@@ -26,7 +26,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 - 리더 제목/툴바 빈 영역 더블클릭으로 창 최대화/복원
 - 리더 툴바 접기 (플로팅 토글 또는 `T`); `localStorage`에 기억
 - 이동·모드 전환 키보드 단축키
-- OpenAI 호환 Vision LLM 기반 정지 이미지 말풍선 번역·식자 오버레이(**표시 `Show`** `O` / **자동 `Auto`** 버튼 분리, `P` 홀드 원본 보기), `0–10`장 선행 번역, 아카이브 다중 큐 일괄 번역(`Shift+O`), **1 GiB / 100,000개** 샤드 영구 디스크 번역 캐시
+- OpenAI 호환 Vision LLM 기반 정지 이미지 말풍선 번역·식자 오버레이(**표시 `Show`** `O` / **자동 `Auto`** 버튼 분리, `P` 홀드 원본 보기), `0–10`장 선행 번역, 디스크 영속화 및 시작 시 자동 재개를 지원하는 다중 아카이브 FIFO 일괄 번역 큐(`Shift+O`), **1 GiB / 100,000개** 샤드 영구 디스크 번역 캐시
 - 작품별 이어보기 진행도
 
 ### 라이브러리 & 프라이버시
@@ -227,14 +227,21 @@ gst-inspect-1.0 avdec_h264 >/dev/null && gst-inspect-1.0 avdec_aac >/dev/null &&
 | `media_stream.go` | same-origin 미디어 스트리밍 및 임시 추출 한도 |
 | `media_transcode.go` | WebView 미지원 코덱용 ffmpeg 폴백 트랜스코드 캐시 |
 | `library_store.go` | 최근 목록, 설정, TTL, 원자적 JSON |
+| `translation_settings.go` | 번역 표시(`Show`)/자동(`Auto`) 설정, 엔드포인트·모델 설정, 원자적 JSON |
+| `page_translation.go` | VLM 말풍선 추출·OCR·번역 및 캐시 전용 조회 |
+| `translation_cache.go` | 1 GiB / 100k 2자리 16진수 샤드 영구 디스크 캐시 (LRU) |
+| `translation_batch.go` | 다중 아카이브 FIFO 일괄 번역 큐, 디스크 영속화 및 시작 시 자동 재개 |
 | `frontend/src/main.ts` | 라이브러리 UI + 모드별 리더 |
 | `frontend/src/viewer.ts` | 순수 뷰 연산 (스케일, 팬, 스프레드, 캐시, 미디어 종류) |
+| `frontend/src/translation.ts` | 말풍선 식자 레이아웃, 자동 줄바꿈·확장 및 큐 헬퍼 |
 | `frontend/src/pdf_render.ts` | pdf.js 문서 캐시 및 페이지 캔버스 부착 |
 | `image_upscale.go` | 고품질 타일용 제한 병렬 Go 워커와 5페이지 디코드 LRU |
 | `frontend/src/upscale.ts` | Web Worker 폴백 및 xBRZ용 pure 타일 필터 |
 | `frontend/src/upscale_worker.ts` | UI 스레드 밖에서 수행하는 NoHalo·xBRZ·폴백 스케일링 |
-| `frontend/src/style.css` | 리더/라이브러리 스타일 (Merak 토큰) |
+| `frontend/src/theme.css` | Komika Sumi Darkroom 디자인 토큰 및 UI 프리미티브 |
+| `frontend/src/style.css` | 리더·라이브러리·말풍선 오버레이 레이아웃 스타일 |
 | `frontend/bindings/` | 생성된 Wails TypeScript 바인딩 |
+| `site/` | 마케팅 랜딩 페이지 (Cloudflare Pages, Sumi Darkroom 테마) |
 | `testdata/` | 리더 픽스처 |
 
 ## 키보드 (리더)

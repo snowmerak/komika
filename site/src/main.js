@@ -1,11 +1,11 @@
-import "merak-protocol-design-system/style.css";
+import "./theme.css";
 import "./site.css";
 
 const GH = "https://github.com/snowmerak/komika";
-const RELEASE_V021 = `${GH}/releases/tag/v0.2.1`;
-const RELEASE_V010 = `${GH}/releases/tag/v0.1.0`;
+const RELEASE_V051 = `${GH}/releases/tag/v0.5.1`;
+const RELEASE_V050 = `${GH}/releases/tag/v0.5.0`;
 const RELEASES = `${GH}/releases`;
-const DOCS_V021 = `${GH}/blob/main/docs/releases/v0.2.1.md`;
+const DOCS_V051 = `${GH}/blob/main/docs/releases/v0.5.1.md`;
 
 document.querySelector("#app").innerHTML = `
 <a class="site-skip" href="#main">Skip to content</a>
@@ -34,16 +34,16 @@ document.querySelector("#app").innerHTML = `
       <h1 id="hero-title">Read comics, media, and documents without the cloud.</h1>
       <p class="site-hero__lead mp-text--secondary">
         Komika is a cross-platform reader for archives, folders, video, audio, PDF, and Markdown —
-        with comic-focused view modes, high-quality upscaling, and playback that recovers when the
-        host WebView cannot decode a clip.
+        with comic-focused view modes, high-quality upscaling, optional AI speech-bubble translation
+        overlays, and playback that recovers when the host WebView cannot decode a clip.
       </p>
       <div class="mp-badge-row site-hero__badges">
-        <span class="mp-badge mp-badge--sm mp-badge--type">v0.2.1</span>
+        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.1</span>
         <span class="mp-badge mp-badge--sm mp-badge--sealed">Windows · Linux · macOS</span>
         <span class="mp-badge mp-badge--sm mp-badge--partial">amd64 · arm64</span>
       </div>
       <div class="mp-button-row">
-        <a class="mp-button mp-button--primary" href="${RELEASE_V021}">Get v0.2.1</a>
+        <a class="mp-button mp-button--primary" href="${RELEASE_V051}">Get v0.5.1</a>
         <a class="mp-button mp-button--secondary" href="${GH}">View source</a>
         <a class="mp-button mp-button--ghost" href="#features">Explore features</a>
       </div>
@@ -66,7 +66,8 @@ document.querySelector("#app").innerHTML = `
       <p class="mp-eyebrow">Product</p>
       <h2 id="features-title">Built for long reading sessions</h2>
       <p class="mp-text--secondary">
-        View modes, scaling filters, and a local library that remembers where you left off.
+        View modes, scaling filters, optional VLM typesetting, and a local library that remembers
+        where you left off.
       </p>
     </div>
     <div class="mp-grid">
@@ -80,6 +81,21 @@ document.querySelector("#app").innerHTML = `
         <p class="mp-card__body mp-text--secondary">
           Fit window, width, height, original 100%, double-page LTR/RTL, continuous webtoon strip,
           stretch small images, and manual zoom 25–800% with pan.
+        </p>
+      </article>
+      <article class="mp-card mp-card--oracle">
+        <div class="mp-card__header">
+          <div>
+            <p class="mp-card__eyebrow">AI translation</p>
+            <h3 class="mp-card__title">Typesetting overlay &amp; batch queue</h3>
+          </div>
+        </div>
+        <p class="mp-card__body mp-text--secondary">
+          OpenAI-compatible Vision LLM bubble detection and translation with separate
+          <code class="site-code">Show</code> (<code class="site-code">O</code>) and
+          <code class="site-code">Auto</code> toggles, <code class="site-code">0–10</code> lookahead,
+          a <code class="site-code">1 GiB / 100k</code> sharded cache, and a disk-persisted multi-archive
+          queue (<code class="site-code">Shift+O</code>).
         </p>
       </article>
       <article class="mp-card">
@@ -102,8 +118,8 @@ document.querySelector("#app").innerHTML = `
           </div>
         </div>
         <p class="mp-card__body mp-text--secondary">
-          Up to 20 recent works with per-work progress, retention windows, and storage under
-          <code class="site-code">\${os.UserConfigDir()}/komika/library.json</code>.
+          Up to 20 recent works with per-work progress, retention windows, and settings stored under
+          <code class="site-code">\${os.UserConfigDir()}/komika/</code>.
         </p>
       </article>
       <article class="mp-card mp-card--trace">
@@ -121,25 +137,13 @@ document.querySelector("#app").innerHTML = `
       <article class="mp-card mp-card--gate">
         <div class="mp-card__header">
           <div>
-            <p class="mp-card__eyebrow">Desktop</p>
-            <h3 class="mp-card__title">Open with Komika</h3>
+            <p class="mp-card__eyebrow">Desktop &amp; Docs</p>
+            <h3 class="mp-card__title">Open with Komika · PDF &amp; Markdown</h3>
           </div>
         </div>
         <p class="mp-card__body mp-text--secondary">
-          File associations across platforms, second-instance path queueing, and Linux XDG
-          desktop integration from settings.
-        </p>
-      </article>
-      <article class="mp-card mp-card--oracle">
-        <div class="mp-card__header">
-          <div>
-            <p class="mp-card__eyebrow">Documents</p>
-            <h3 class="mp-card__title">PDF &amp; Markdown</h3>
-          </div>
-        </div>
-        <p class="mp-card__body mp-text--secondary">
-          pdf.js pages in the reader strip, Markdown via Merak’s markdown renderer, with webtoon
-          layout retention for multi-page PDFs.
+          File associations, Linux XDG integration, pdf.js reader pages, and styled Markdown articles
+          rendered natively inside the Sumi Darkroom UI.
         </p>
       </article>
     </div>
@@ -149,7 +153,10 @@ document.querySelector("#app").innerHTML = `
     <div class="mp-section-heading">
       <p class="mp-eyebrow">Formats</p>
       <h2 id="formats-title">One reader, many sources</h2>
-      <p class="mp-text--secondary">Drag and drop a single file or folder onto the window.</p>
+      <p class="mp-text--secondary">
+        Drag and drop a single file or folder to read, or drop multiple archives to enqueue batch
+        translation.
+      </p>
     </div>
     <div class="mp-grid site-format-grid">
       ${formatCard("Archives", "CBZ / ZIP, CBR / RAR, CB7 / 7z")}
@@ -157,18 +164,18 @@ document.querySelector("#app").innerHTML = `
       ${formatCard("Video", "WebM, MP4, MOV")}
       ${formatCard("Audio", "MP3, M4A, AAC, OGG, Opus, WAV")}
       ${formatCard("Documents", "PDF · Markdown")}
-      ${formatCard("Delivery", "RPC ≤32 MiB · stream larger · archive temp ≤2 GiB")}
+      ${formatCard("Delivery", "RPC ≤32 MiB · stream larger · translation cache 1 GiB")}
     </div>
   </section>
 
   <section class="site-section" id="release" aria-labelledby="release-title">
     <div class="mp-section-heading">
       <p class="mp-eyebrow">Release</p>
-      <h2 id="release-title">What’s new in v0.2.1</h2>
+      <h2 id="release-title">What’s new in v0.5.1</h2>
       <p class="mp-text--secondary">
         Since
-        <a href="${RELEASE_V010}">v0.1.0</a>
-        — media hardening, open-with, and Debian 13 packaging images.
+        <a href="${RELEASE_V050}">v0.5.0</a>
+        — custom Sumi Darkroom UI theme and disk-persisted batch queue auto-resume.
       </p>
     </div>
     <div class="mp-grid mp-grid--wide mp-grid--start">
@@ -176,37 +183,40 @@ document.querySelector("#app").innerHTML = `
         <div class="mp-card__header">
           <div>
             <p class="mp-card__eyebrow">Highlights</p>
-            <h3 class="mp-card__title">Playback · Open with · Packaging</h3>
+            <h3 class="mp-card__title">Darkroom UI · Persistent Queue · Cache</h3>
           </div>
         </div>
         <ul class="site-list mp-text--secondary">
-          <li>ffmpeg / wasm codec fallbacks and WebKitGTK HTTP Range delivery</li>
-          <li>MP4 faststart, stall watchdog, soft-loop, diagnostics UI</li>
-          <li>AppImage GStreamer inject; tighter Linux package codec depends</li>
-          <li>OS file associations and Linux XDG integration</li>
+          <li>Bespoke Sumi Darkroom &amp; Persimmon Ink theme replacing external CSS (~3× smaller CSS bundle)</li>
           <li>
-            Docker multi-arch packaging:
-            <code class="site-code">package:docker:setup</code> /
-            <code class="site-code">package:docker</code>
+            Atomic queue persistence (<code class="site-code">translation-queue.json</code>) with
+            automatic startup resumption
           </li>
+          <li>
+            Separate <code class="site-code">Show</code> (<code class="site-code">O</code>) overlay and
+            <code class="site-code">Auto</code> VLM toggles + on-demand page translation
+          </li>
+          <li>1 GiB / 100,000-entry 2-char hex-sharded disk translation cache</li>
+          <li>Multi-archive FIFO queue via picker, selection, drop, or <code class="site-code">Shift+O</code></li>
         </ul>
         <div class="mp-card__actions mp-button-row">
-          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V021}">GitHub Release</a>
-          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V021}">Full notes</a>
+          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V051}">GitHub Release</a>
+          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V051}">Full notes</a>
         </div>
       </article>
       <aside class="mp-card mp-card--relic">
         <div class="mp-card__header">
           <div>
-            <p class="mp-card__eyebrow">Linux codecs</p>
-            <h3 class="mp-card__title">Install on the host</h3>
+            <p class="mp-card__eyebrow">Installers &amp; Codecs</p>
+            <h3 class="mp-card__title">Linux &amp; Windows packages</h3>
           </div>
         </div>
         <p class="mp-card__body mp-text--secondary">
-          For native binaries and packages, install GStreamer <strong>libav + plugins-good</strong>
-          (and preferably base/bad/ugly + tools) for H.264/AAC in WebKitGTK, plus <strong>ffmpeg</strong>
-          for the transcoder fallback. AppImages bundle plugins when built with
-          <code class="site-code">task package</code>.
+          GitHub Releases attach Windows NSIS installers (<code class="site-code">amd64</code> /
+          <code class="site-code">arm64</code>) and Linux <code class="site-code">.AppImage</code>,
+          <code class="site-code">.deb</code>, <code class="site-code">.rpm</code>, and
+          <code class="site-code">.pkg.tar.zst</code> packages. Native Linux packages depend on
+          GStreamer <strong>libav + plugins-good</strong>; AppImages bundle codec plugins cleanly.
         </p>
       </aside>
     </div>
@@ -216,10 +226,11 @@ document.querySelector("#app").innerHTML = `
     <div class="site-get mp-card">
       <div class="site-get__copy">
         <p class="mp-eyebrow">Get Komika</p>
-        <h2 id="get-title">Download builds or build from source</h2>
+        <h2 id="get-title">Download installers or build from source</h2>
         <p class="mp-text--secondary">
-          Release assets cover Windows, Linux, and macOS. Developers can package with the root
-          Taskfile or Debian 13 <code class="site-code">komika-package</code> Docker images.
+          Prebuilt Linux and Windows installers are published on GitHub Releases. Developers can
+          package locally with the root Taskfile or Debian 13
+          <code class="site-code">komika-package</code> Docker images.
         </p>
         <div class="mp-button-row">
           <a class="mp-button mp-button--primary" href="${RELEASES}">All releases</a>
@@ -243,8 +254,7 @@ wails3 task package:docker GOOS=windows ARCH=amd64</code></pre>
     <span>Komika</span>
   </div>
   <p class="mp-text--muted site-footer__meta">
-    Local-first comic reader · UI primitives from
-    <a href="https://css.saturday.ne.kr">Merak Protocol Design System</a>
+    Local-first comic reader · Styled with Komika Sumi Darkroom UI
   </p>
   <div class="site-footer__links">
     <a href="${GH}">GitHub</a>
