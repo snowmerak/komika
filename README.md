@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.4.0:** Added automatic VLM speech-bubble typesetting overlays, lookahead pre-translation, a persistent disk translation cache, and Linux/Windows release CI. See the [release notes](docs/releases/v0.4.0.md).
+> **v0.5.0:** Added 1 GiB / 100k-entry sharded translation caching, whole-archive & multi-archive FIFO batch translation (`Shift+O`), separated **Show** / **Auto** translation toggles, and release CI packaging fixes. See the [release notes](docs/releases/v0.5.0.md).
 
 ## Features
 
@@ -25,7 +25,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 - Double-click the reader title/toolbar chrome to maximize or restore the window
 - Collapse the reader toolbar (floating toggle or `T`); remembered in `localStorage`
 - Keyboard shortcuts for navigation and mode switching
-- Automatic still-image speech-bubble translation & typesetting overlay via an OpenAI-compatible Vision LLM (`O` toggle, hold `P` to peek original), configurable `0–10` page lookahead pre-translation, and a bounded **64 MiB** content-addressed disk translation cache
+- Automatic still-image speech-bubble translation & typesetting overlay via an OpenAI-compatible Vision LLM (separate **Show** `O` and **Auto** toggles, hold `P` to peek original), configurable `0–10` page lookahead pre-translation, whole-archive & multi-archive FIFO batch queue (`Shift+O`), and a bounded **1 GiB / 100,000-entry** sharded content-addressed disk translation cache
 - Per-work resume progress
 
 ### Library & privacy
@@ -252,7 +252,8 @@ Fixtures under `testdata/reader-fixture/` and `testdata/media-fixture/` cover st
 | `5` | Webtoon |
 | `Z` | Toggle stretch small images |
 | `T` | Toggle reader toolbar |
-| `O` | Toggle speech-bubble translation overlay |
+| `O` | Toggle speech-bubble translation overlay (`Show`) |
+| `Shift+O` | Start / enqueue whole-comic or multi-archive batch translation |
 | `P` (hold) | Peek original image without translation overlay |
 
 ## License

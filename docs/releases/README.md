@@ -4,6 +4,7 @@ English release notes for Komika GitHub Releases.
 
 | Version | Notes |
 |---------|--------|
+| [v0.5.0](./v0.5.0.md) | 1 GiB / 100k sharded cache, multi-archive FIFO batch queue (`Shift+O`), separated Show/Auto toggles, release CI fixes |
 | [v0.4.0](./v0.4.0.md) | VLM speech-bubble typesetting overlay, lookahead pre-translation, persistent disk cache, Linux/Windows release CI |
 | [v0.3.0](./v0.3.0.md) | Faster archive reads, responsive preloading, hybrid HQ scaling |
 | [v0.2.1](./v0.2.1.md) | Media playback hardening, open-with, Docker multi-arch packaging |
