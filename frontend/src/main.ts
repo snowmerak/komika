@@ -1,4 +1,4 @@
-import "merak-protocol-design-system/style.css";
+import "./theme.css";
 import "./style.css";
 import { ComicService } from "../bindings/komika";
 import type {
