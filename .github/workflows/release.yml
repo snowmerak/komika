@@ -20,7 +20,7 @@ permissions:
 jobs:
   package:
     name: Package ${{ matrix.goos }}/${{ matrix.arch }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -28,27 +28,25 @@ jobs:
           - goos: linux
             arch: amd64
             docker_arch: amd64
+            runner: ubuntu-24.04
           - goos: linux
             arch: arm64
             docker_arch: arm64
+            runner: ubuntu-24.04-arm
           - goos: windows
             arch: amd64
             docker_arch: amd64
+            runner: ubuntu-24.04
           - goos: windows
             arch: arm64
             docker_arch: amd64
+            runner: ubuntu-24.04
 
     steps:
       - name: Check out release tag
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name || inputs.tag }}
-
-      - name: Set up QEMU for arm64
-        if: matrix.docker_arch == 'arm64'
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
