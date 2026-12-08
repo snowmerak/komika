@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.3.0:** Faster archive reads, responsive ±10 page preloading, and hybrid Go/Web Worker high-quality scaling. See the [release notes](docs/releases/v0.3.0.md).
+> **v0.4.0:** Added automatic VLM speech-bubble typesetting overlays, lookahead pre-translation, a persistent disk translation cache, and Linux/Windows release CI. See the [release notes](docs/releases/v0.4.0.md).
 
 ## Features
 
@@ -25,6 +25,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 - Double-click the reader title/toolbar chrome to maximize or restore the window
 - Collapse the reader toolbar (floating toggle or `T`); remembered in `localStorage`
 - Keyboard shortcuts for navigation and mode switching
+- Automatic still-image speech-bubble translation & typesetting overlay via an OpenAI-compatible Vision LLM (`O` toggle, hold `P` to peek original), configurable `0–10` page lookahead pre-translation, and a bounded **64 MiB** content-addressed disk translation cache
 - Per-work resume progress
 
 ### Library & privacy
@@ -34,9 +35,11 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 - Remove one, remove selected, or clear all
 - Disable saving clears history after confirmation
 
-Preferences for view mode/stretch/image scaling and toolbar collapse are stored in `localStorage`. Recent history lives in the host config dir:
+Preferences for view mode/stretch/image scaling and toolbar collapse are stored in `localStorage`. Recent history and translation settings live in the host config dir, and cached translations live in the host cache dir:
 
 `${os.UserConfigDir()}/komika/library.json`
+`${os.UserConfigDir()}/komika/translation.json`
+`${os.UserCacheDir()}/komika/translation-cache/`
 
 ## Requirements
 
@@ -249,6 +252,8 @@ Fixtures under `testdata/reader-fixture/` and `testdata/media-fixture/` cover st
 | `5` | Webtoon |
 | `Z` | Toggle stretch small images |
 | `T` | Toggle reader toolbar |
+| `O` | Toggle speech-bubble translation overlay |
+| `P` (hold) | Peek original image without translation overlay |
 
 ## License
 

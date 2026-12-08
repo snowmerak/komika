@@ -4,7 +4,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 
 **언어:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.3.0:** 더 빠른 아카이브 읽기, 반응성을 유지하는 ±10 페이지 프리로드, Go/Web Worker 하이브리드 고품질 스케일링을 추가했습니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.3.0.md)를 확인하세요.
+> **v0.4.0:** OpenAI 호환 VLM 기반 말풍선 자동 추출·식자 번역 오버레이, 선행 번역(`0–10`장), 영구 디스크 번역 캐시, Linux/Windows 릴리즈 자동 패키징 워크플로를 추가했습니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.4.0.md)를 확인하세요.
 
 ## 기능
 
@@ -26,6 +26,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 - 리더 제목/툴바 빈 영역 더블클릭으로 창 최대화/복원
 - 리더 툴바 접기 (플로팅 토글 또는 `T`); `localStorage`에 기억
 - 이동·모드 전환 키보드 단축키
+- OpenAI 호환 Vision LLM 기반 정지 이미지 말풍선 자동 번역·식자 오버레이(`O` 토글, `P` 홀드 원본 보기), `0–10`장 선행 번역, **64 MiB** 영구 디스크 번역 캐시
 - 작품별 이어보기 진행도
 
 ### 라이브러리 & 프라이버시
@@ -35,9 +36,11 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 - 단일 삭제, 선택 삭제, 전체 삭제
 - 저장 끄기 시 확인 후 기록 삭제
 
-보기 모드·늘리기·이미지 스케일링·툴바 접기 설정은 `localStorage`에 저장됩니다. 최근 기록은 호스트 설정 디렉터리에 있습니다:
+보기 모드·늘리기·이미지 스케일링·툴바 접기 설정은 `localStorage`에 저장됩니다. 최근 기록과 번역 설정·캐시는 호스트 설정/캐시 디렉터리에 있습니다:
 
 `${os.UserConfigDir()}/komika/library.json`
+`${os.UserConfigDir()}/komika/translation.json`
+`${os.UserCacheDir()}/komika/translation-cache/`
 
 ## 요구 사항
 
@@ -248,6 +251,8 @@ gst-inspect-1.0 avdec_h264 >/dev/null && gst-inspect-1.0 avdec_aac >/dev/null &&
 | `5` | 웹툰 |
 | `Z` | 작은 이미지 늘리기 토글 |
 | `T` | 툴바 접기/펼치기 |
+| `O` | 말풍선 번역 오버레이 토글 |
+| `P` (홀드) | 원본 이미지 잠깐 보기 |
 
 ## 라이선스
 
