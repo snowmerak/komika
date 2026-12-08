@@ -4,7 +4,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 
 **언어:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.0:** **1 GiB / 100,000개** 샤드 디스크 번역 캐시, 다중 아카이브 FIFO 일괄 번역 큐(`Shift+O`), 번역 **표시(`Show`) / 자동 번역(`Auto`)** 버튼 분리, 릴리즈 CI 패키징 수정을 반영했습니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.5.0.md)를 확인하세요.
+> **v0.5.1:** Merak CSS를 경량 **Sumi Darkroom** 자체 테마로 교체하고, 번역 큐 디스크 영속화 및 앱 재시작 시 자동 재개 기능을 추가했습니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.5.1.md)를 확인하세요.
 
 ## 기능
 
@@ -40,6 +40,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 
 `${os.UserConfigDir()}/komika/library.json`
 `${os.UserConfigDir()}/komika/translation.json`
+`${os.UserConfigDir()}/komika/translation-queue.json`
 `${os.UserCacheDir()}/komika/translation-cache/`
 
 ## 요구 사항

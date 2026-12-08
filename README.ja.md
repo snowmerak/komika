@@ -4,7 +4,7 @@ CBZ/ZIP、CBR/RAR、CB7/7z アーカイブ、画像/動画/音声: ホスト Web
 
 **言語:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.0:** **1 GiB / 100,000件** シャード型ディスク翻訳キャッシュ、複数アーカイブ FIFO 一括翻訳キュー（`Shift+O`）、**表示（Show）/ 自動翻訳（Auto）** ボタン分離、リリース CI 修正を追加しました。詳細は [リリースノート](docs/releases/v0.5.0.md) を参照してください。
+> **v0.5.1:** Merak CSS を独自の軽量 **Sumi Darkroom** テーマへ置き換え、アーカイブ一括翻訳キューのディスク永続化と起動時の自動再開を追加しました。詳細は [リリースノート](docs/releases/v0.5.1.md) を参照してください。
 
 ## 機能
 
@@ -40,6 +40,7 @@ CBZ/ZIP、CBR/RAR、CB7/7z アーカイブ、画像/動画/音声: ホスト Web
 
 `${os.UserConfigDir()}/komika/library.json`
 `${os.UserConfigDir()}/komika/translation.json`
+`${os.UserConfigDir()}/komika/translation-queue.json`
 `${os.UserCacheDir()}/komika/translation-cache/`
 
 ## 必要条件

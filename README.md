@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.0:** Added 1 GiB / 100k-entry sharded translation caching, whole-archive & multi-archive FIFO batch translation (`Shift+O`), separated **Show** / **Auto** translation toggles, and release CI packaging fixes. See the [release notes](docs/releases/v0.5.0.md).
+> **v0.5.1:** Replaced Merak CSS with a custom **Sumi Darkroom** theme and added disk persistence with automatic startup resumption for the archive batch translation queue. See the [release notes](docs/releases/v0.5.1.md).
 
 ## Features
 
@@ -39,6 +39,7 @@ Preferences for view mode/stretch/image scaling and toolbar collapse are stored 
 
 `${os.UserConfigDir()}/komika/library.json`
 `${os.UserConfigDir()}/komika/translation.json`
+`${os.UserConfigDir()}/komika/translation-queue.json`
 `${os.UserCacheDir()}/komika/translation-cache/`
 
 ## Requirements
