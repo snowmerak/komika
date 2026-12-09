@@ -52,6 +52,12 @@ type BubbleSegmentResult struct {
 
 // AnalyzeBubbleRegion segments a speech bubble and its enclosed text strokes inside rawRect using pure pixel analysis.
 func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegmentResult {
+	return AnalyzeBubbleRegionWithPeers(img, rawRect, nil)
+}
+
+// AnalyzeBubbleRegionWithPeers segments a speech bubble, allowing closed bubbles with partial VLM boxes to expand
+// without encroaching on peer bounding boxes.
+func AnalyzeBubbleRegionWithPeers(img image.Image, rawRect image.Rectangle, peerRects []image.Rectangle) BubbleSegmentResult {
 	res := BubbleSegmentResult{
 		Kind:          BubbleKindComplex,
 		TextDirection: TextDirUnknown,
@@ -73,9 +79,53 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 		return res
 	}
 
-	minDim := min(raw.Dx(), raw.Dy())
+	rawMinDim := min(raw.Dx(), raw.Dy())
+	initPad := clampInt(rawMinDim/6, 6, 18)
+	initROI := image.Rect(raw.Min.X-initPad, raw.Min.Y-initPad, raw.Max.X+initPad, raw.Max.Y+initPad).Intersect(bounds)
+	if initROI.Empty() {
+		return res
+	}
+	initPixels := extractROIPixels(img, initROI)
+	bgColor := detectDominantBubbleBg(initPixels, initROI, raw)
+	res.BgColor = bgColor
+	res.BgHex = formatNRGBAHex(bgColor)
+
+	workRect := raw
+	widePad := clampInt(max(raw.Dx(), raw.Dy()), 28, 72)
+	wideROI := image.Rect(raw.Min.X-widePad, raw.Min.Y-widePad, raw.Max.X+widePad, raw.Max.Y+widePad).Intersect(bounds)
+	if !wideROI.Empty() {
+		widePixels := extractROIPixels(img, wideROI)
+		wideIsBg := make([]bool, len(widePixels))
+		for i, px := range widePixels {
+			wideIsBg[i] = isBubbleBgPixel(px, bgColor)
+		}
+		wideBgMask := extractCoreBubbleBgMask(wideIsBg, wideROI, raw)
+		wideW, wideH := wideROI.Dx(), wideROI.Dy()
+		wideLeak := computeBorderLeakRatio(wideBgMask, wideW, wideH)
+		floodLocal := maskBoundingBoxInRect(wideBgMask, wideW, wideH, image.Rect(0, 0, wideW, wideH))
+		floodRect := floodLocal.Add(wideROI.Min)
+		if !floodRect.Empty() &&
+			wideLeak <= 0.12 &&
+			floodRect.Dx() <= raw.Dx()*2+raw.Dx()/2+24 &&
+			floodRect.Dy() <= raw.Dy()*2+24 &&
+			floodRect.Dx()*floodRect.Dy() > (raw.Dx()*raw.Dy()*108)/100 {
+			encroachesPeer := false
+			for _, peer := range peerRects {
+				inter := floodRect.Intersect(peer)
+				if !inter.Empty() && inter.Dx()*inter.Dy()*4 > peer.Dx()*peer.Dy() {
+					encroachesPeer = true
+					break
+				}
+			}
+			if !encroachesPeer {
+				workRect = floodRect
+			}
+		}
+	}
+
+	minDim := min(workRect.Dx(), workRect.Dy())
 	pad := clampInt(minDim/6, 6, 18)
-	roi := image.Rect(raw.Min.X-pad, raw.Min.Y-pad, raw.Max.X+pad, raw.Max.Y+pad).Intersect(bounds)
+	roi := image.Rect(workRect.Min.X-pad, workRect.Min.Y-pad, workRect.Max.X+pad, workRect.Max.Y+pad).Intersect(bounds)
 	res.ROI = roi
 	rw, rh := roi.Dx(), roi.Dy()
 	nPix := rw * rh
@@ -84,16 +134,12 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 	}
 
 	pixels := extractROIPixels(img, roi)
-	bgColor := detectDominantBubbleBg(pixels, roi, raw)
-	res.BgColor = bgColor
-	res.BgHex = formatNRGBAHex(bgColor)
-
 	isBg := make([]bool, nPix)
 	for i, px := range pixels {
 		isBg[i] = isBubbleBgPixel(px, bgColor)
 	}
 
-	bubbleBgMask := extractCoreBubbleBgMask(isBg, roi, raw)
+	bubbleBgMask := extractCoreBubbleBgMask(isBg, roi, workRect)
 	rawTextMask := extractEnclosedTextMask(bubbleBgMask, rw, rh)
 
 	bubbleMask := make([]bool, nPix)
@@ -113,8 +159,8 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 	res.BubbleMask = bubbleMask
 	res.TextMask = textMask
 
-	rawInROI := raw.Sub(roi.Min)
-	cleanLocal := maskBoundingBoxInRect(bubbleMask, rw, rh, rawInROI)
+	workInROI := workRect.Sub(roi.Min)
+	cleanLocal := maskBoundingBoxInRect(bubbleMask, rw, rh, workInROI)
 	if !cleanLocal.Empty() {
 		res.CleanRect = cleanLocal.Add(roi.Min)
 	}
@@ -129,14 +175,14 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 	if minDim < 40 {
 		erodeMargin = 1
 	}
-	inscribedSrc := buildInscribedSourceMask(bubbleMask, rw, rh, erodeMargin, rawInROI)
-	inscribedLocal := computeLargestInscribedRect(inscribedSrc, rw, rh, rawInROI)
+	inscribedSrc := buildInscribedSourceMask(bubbleMask, rw, rh, erodeMargin, workInROI)
+	inscribedLocal := computeLargestInscribedRect(inscribedSrc, rw, rh, workInROI)
 
-	rawArea := float64(raw.Dx() * raw.Dy())
-	rawBgCount := countMaskInRect(bubbleMask, rw, rawInROI)
-	rawTextCount := countMaskInRect(rawTextMask, rw, rawInROI)
-	res.BgRatio = float64(rawBgCount) / rawArea
-	res.TextRatio = float64(rawTextCount) / rawArea
+	workArea := float64(workRect.Dx() * workRect.Dy())
+	workBgCount := countMaskInRect(bubbleMask, rw, workInROI)
+	workTextCount := countMaskInRect(rawTextMask, rw, workInROI)
+	res.BgRatio = float64(workBgCount) / workArea
+	res.TextRatio = float64(workTextCount) / workArea
 	res.BorderLeakRatio = computeBorderLeakRatio(bubbleBgMask, rw, rh)
 
 	inscribedArea := float64(inscribedLocal.Dx() * inscribedLocal.Dy())
@@ -145,7 +191,7 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 		!inscribedLocal.Empty() &&
 		inscribedLocal.Dx() >= 10 &&
 		inscribedLocal.Dy() >= 10 &&
-		(inscribedArea/rawArea) >= 0.08
+		(inscribedArea/workArea) >= 0.08
 
 	if solid {
 		res.Kind = BubbleKindSolid
@@ -167,7 +213,7 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 		res.PlacementRect = raw
 	}
 
-	inscribedRatio := inscribedArea / rawArea
+	inscribedRatio := inscribedArea / workArea
 	if !solid {
 		inscribedRatio = 0
 	}

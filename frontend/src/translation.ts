@@ -476,6 +476,7 @@ export function renderTranslationOverlay(
     const fg = sanitizeColor(bubble.textColor, "#111111");
 
     let hasMask = false;
+    let maskImgEl: HTMLImageElement | null = null;
     if (
       typeof bubble.maskDataUrl === "string" &&
       bubble.maskDataUrl.startsWith("data:image/png;base64,") &&
@@ -502,6 +503,7 @@ export function renderTranslationOverlay(
         maskImg.style.width = `${maskRect.width * 100}%`;
         maskImg.style.height = `${maskRect.height * 100}%`;
         overlay.append(maskImg);
+        maskImgEl = maskImg;
         hasMask = true;
       }
     }
@@ -518,8 +520,8 @@ export function renderTranslationOverlay(
     box.dataset.baseW = String(rect.width);
     box.dataset.baseH = String(rect.height);
     applyBubbleRectStyle(box, rect);
+    box.style.backgroundColor = bg;
     if (!hasMask) {
-      box.style.backgroundColor = bg;
       box.style.boxShadow = `0 0 4px 2px ${bg}`;
     }
     box.style.color = fg;
@@ -588,6 +590,9 @@ export function renderTranslationOverlay(
         const dy = (e.clientY - startClientY) / ovH;
         if (Math.abs(e.clientX - startClientX) >= 1 || Math.abs(e.clientY - startClientY) >= 1) {
           didMutate = true;
+          if (maskImgEl) {
+            maskImgEl.hidden = true;
+          }
         }
         if (activeMode === "move") {
           latestRect = clampAdjustedBubbleRect({

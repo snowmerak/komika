@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1494,10 +1495,13 @@ func TestUpdatePageTranslationBubblesPersistsToDiskCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Clamped so X + Width <= 1 and Y + Height <= 1 while preserving mask fields.
+	// Clamped so X + Width <= 1 and Y + Height <= 1, and stale mask at non-bubble region is cleared.
 	ub := updated.Bubbles[0]
-	if ub.X > 0.800001 || ub.Y > 0.750001 || ub.MaskDataURL != "data:image/png;base64,AAAA" {
-		t.Fatalf("unexpected updated bubble: %+v", ub)
+	if math.Abs(ub.X-0.80) > 1e-6 || math.Abs(ub.Y-0.75) > 1e-6 || ub.Width != 0.20 || ub.Height != 0.25 {
+		t.Fatalf("expected user-adjusted rect preserved after clamp, got %+v", ub)
+	}
+	if ub.MaskDataURL != "" || ub.MaskWidth != 0 || ub.MaskHeight != 0 {
+		t.Fatalf("expected stale mask cleared after moving bubble off solid interior, got %+v", ub)
 	}
 
 	// Clear memory cache and confirm disk cache serves the edited coordinates on reload.

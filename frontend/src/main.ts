@@ -1117,9 +1117,17 @@ function attachImageTranslationOverlay(
         };
         pageTranslations.set(pageIndex, updated);
         lastTranslationRef = updated;
-        void ComicService.UpdatePageTranslationBubbles(pageIndex, nextBubbles).catch((saveErr) => {
-          showToast(errMessage(saveErr));
-        });
+        void ComicService.UpdatePageTranslationBubbles(pageIndex, nextBubbles)
+          .then((saved) => {
+            if (!saved) return;
+            pageTranslations.set(pageIndex, saved);
+            if (!disposed) {
+              notifyTranslationOverlays(pageIndex);
+            }
+          })
+          .catch((saveErr) => {
+            showToast(errMessage(saveErr));
+          });
       },
     });
   };

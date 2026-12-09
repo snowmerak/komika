@@ -529,6 +529,57 @@ func (s *ComicService) UpdatePageTranslationBubbles(index int, bubbles []Transla
 		defaultModel = cfg.Model + " -> " + trModel
 	}
 
+	var (
+		imgHash string
+		pageImg image.Image
+	)
+	if ps, streamErr := slot.source.StreamPage(index); streamErr == nil {
+		if h, hashErr := hashPageStream(ps); hashErr == nil {
+			imgHash = h
+		}
+		if decoded, decErr := s.decodeUpscalePage(slot, index, ps); decErr == nil && decoded != nil {
+			pageImg = decoded
+		}
+	}
+
+	if pageImg != nil {
+		b := pageImg.Bounds()
+		imgW := float64(b.Dx())
+		imgH := float64(b.Dy())
+		if imgW > 0 && imgH > 0 {
+			for i := range sanitized {
+				nb := &sanitized[i]
+				px1 := b.Min.X + int(math.Floor(nb.X*imgW))
+				py1 := b.Min.Y + int(math.Floor(nb.Y*imgH))
+				px2 := b.Min.X + int(math.Ceil((nb.X+nb.Width)*imgW))
+				py2 := b.Min.Y + int(math.Ceil((nb.Y+nb.Height)*imgH))
+				newRect := image.Rect(px1, py1, px2, py2).Intersect(b)
+				if newRect.Empty() {
+					continue
+				}
+				seg := AnalyzeBubbleRegion(pageImg, newRect)
+				if seg.Kind == BubbleKindSolid {
+					if maskURL := EncodeTextMaskPNGDataURL(seg); maskURL != "" {
+						nb.MaskX = clamp01(float64(seg.ROI.Min.X-b.Min.X) / imgW)
+						nb.MaskY = clamp01(float64(seg.ROI.Min.Y-b.Min.Y) / imgH)
+						nb.MaskWidth = clamp01(float64(seg.ROI.Dx()) / imgW)
+						nb.MaskHeight = clamp01(float64(seg.ROI.Dy()) / imgH)
+						nb.MaskDataURL = maskURL
+						nb.BackgroundColor = seg.BgHex
+						nb.TextColor = seg.FgHex
+						continue
+					}
+				}
+				nb.MaskX = 0
+				nb.MaskY = 0
+				nb.MaskWidth = 0
+				nb.MaskHeight = 0
+				nb.MaskDataURL = ""
+				nb.BackgroundColor, nb.TextColor = sampleBubbleColors(pageImg, newRect)
+			}
+		}
+	}
+
 	s.mu.Lock()
 	if s.active == nil || s.active.generation != slot.generation {
 		s.mu.Unlock()
@@ -547,13 +598,9 @@ func (s *ComicService) UpdatePageTranslationBubbles(index int, bubbles []Transla
 	diskCache := s.translationDiskCache
 	s.mu.Unlock()
 
-	if diskCache != nil {
-		if ps, streamErr := slot.source.StreamPage(index); streamErr == nil {
-			if imgHash, hashErr := hashPageStream(ps); hashErr == nil && imgHash != "" {
-				diskKey := translationDiskKey(imgHash, cfgKey)
-				_ = diskCache.Put(diskKey, updated)
-			}
-		}
+	if diskCache != nil && imgHash != "" {
+		diskKey := translationDiskKey(imgHash, cfgKey)
+		_ = diskCache.Put(diskKey, updated)
 	}
 
 	return clonePageTranslation(updated), nil
@@ -1502,7 +1549,22 @@ func mapRawBubblesToNormalized(
 		segments []BubbleSegmentResult
 	)
 	if origImg != nil && len(candidates) > 0 {
-		useYXYX, _, _, segments = SelectBestBBoxOrder(origImg, xyxyRects, yxyxRects)
+		useYXYX, _, _, _ = SelectBestBBoxOrder(origImg, xyxyRects, yxyxRects)
+		chosenRects := xyxyRects
+		if useYXYX {
+			chosenRects = yxyxRects
+		}
+		segments = make([]BubbleSegmentResult, len(chosenRects))
+		peers := make([]image.Rectangle, 0, max(0, len(chosenRects)-1))
+		for i, r := range chosenRects {
+			peers = peers[:0]
+			for j, pr := range chosenRects {
+				if j != i {
+					peers = append(peers, pr)
+				}
+			}
+			segments[i] = AnalyzeBubbleRegionWithPeers(origImg, r, peers)
+		}
 	}
 
 	out := make([]TranslatedBubble, 0, len(candidates))

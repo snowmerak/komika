@@ -346,6 +346,56 @@ func TestEncodeTextMaskPNGDataURL(t *testing.T) {
 	}
 }
 
+func TestAnalyzeBubbleRegionExpandsPartialClosedBubble(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 260, 260))
+	drawFilledRect(img, img.Bounds(), color.NRGBA{R: 75, G: 75, B: 75, A: 255})
+
+	// Draw a single closed oval white bubble spanning x=70..190, y=50..210.
+	cx, cy, rx, ry := 130.0, 130.0, 60.0, 80.0
+	for y := 40; y < 220; y++ {
+		for x := 60; x < 200; x++ {
+			dx := (float64(x) - cx) / rx
+			dy := (float64(y) - cy) / ry
+			d := dx*dx + dy*dy
+			if d <= 0.90 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			} else if d <= 1.04 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 15, G: 15, B: 15, A: 255})
+			}
+		}
+	}
+
+	// Left text column (inside VLM partial box) and right text column (outside partial box).
+	leftCol := image.Rect(96, 85, 110, 175)
+	rightCol := image.Rect(148, 85, 162, 175)
+	drawFilledRect(img, leftCol, color.NRGBA{R: 15, G: 15, B: 15, A: 255})
+	drawFilledRect(img, rightCol, color.NRGBA{R: 15, G: 15, B: 15, A: 255})
+
+	// Feed a narrow partial VLM rect covering only the left half of the closed bubble.
+	partialRaw := image.Rect(78, 60, 132, 200)
+	expanded := AnalyzeBubbleRegionWithPeers(img, partialRaw, nil)
+	if expanded.Kind != BubbleKindSolid {
+		t.Fatalf("expected solid bubble after closed-bubble expansion, got %s", expanded.Kind)
+	}
+	if expanded.PlacementRect.Max.X <= 155 {
+		t.Fatalf("expected PlacementRect to expand rightward across bubble interior, got %v", expanded.PlacementRect)
+	}
+	rw := expanded.ROI.Dx()
+	rxMid := (rightCol.Min.X + rightCol.Max.X) / 2
+	ryMid := (rightCol.Min.Y + rightCol.Max.Y) / 2
+	if !image.Pt(rxMid, ryMid).In(expanded.ROI) ||
+		!expanded.TextMask[(ryMid-expanded.ROI.Min.Y)*rw+(rxMid-expanded.ROI.Min.X)] {
+		t.Fatalf("expected expanded TextMask to cover right text column %v (ROI=%v)", rightCol, expanded.ROI)
+	}
+
+	// When a peer bubble rect occupies the right half, guard must block expanding into the peer.
+	peerRight := image.Rect(136, 60, 184, 200)
+	guarded := AnalyzeBubbleRegionWithPeers(img, partialRaw, []image.Rectangle{peerRight})
+	if guarded.PlacementRect.Max.X > 140 {
+		t.Fatalf("expected peer guard to block expansion into %v, got PlacementRect=%v", peerRight, guarded.PlacementRect)
+	}
+}
+
 func renderComparisonSheet(src image.Image, results []BubbleSegmentResult) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -496,20 +546,35 @@ func TestBubbleSegmentRealPages(t *testing.T) {
 		}
 
 		tStart := time.Now()
-		useYXYX, xyxyScore, yxyxScore, results := SelectBestBBoxOrder(img, xyxyRects, yxyxRects)
+		useYXYX, xyxyScore, yxyxScore, _ := SelectBestBBoxOrder(img, xyxyRects, yxyxRects)
+		chosenRects := xyxyRects
+		if useYXYX {
+			chosenRects = yxyxRects
+		}
+		results := make([]BubbleSegmentResult, len(chosenRects))
+		peers := make([]image.Rectangle, 0, max(0, len(chosenRects)-1))
+		for i, r := range chosenRects {
+			peers = peers[:0]
+			for j, pr := range chosenRects {
+				if j != i {
+					peers = append(peers, pr)
+				}
+			}
+			results[i] = AnalyzeBubbleRegionWithPeers(img, r, peers)
+		}
 		totalMs := float64(time.Since(tStart).Microseconds()) / 1000.0
 		orderLabel := "xyxy"
 		if useYXYX {
 			orderLabel = "yxyx"
 		}
 		t.Logf("[%s] orientation=%s (xyxyScore=%.3f vs yxyxScore=%.3f), %d bubbles in %.2fms total (%.2fms/bubble)",
-			filepath.Base(relPath), orderLabel, xyxyScore, yxyxScore, len(results), totalMs/2.0, (totalMs/2.0)/float64(len(results)))
+			filepath.Base(relPath), orderLabel, xyxyScore, yxyxScore, len(results), totalMs, totalMs/float64(len(results)))
 
 		for i, seg := range results {
-			t.Logf("[%s #%d] kind=%s dir=%s bg=%s fg=%s bgRatio=%.3f textRatio=%.3f leak=%.3f conf=%.3f raw=%v inscribed=%v text=%v src=%q",
+			t.Logf("[%s #%d] kind=%s dir=%s bg=%s fg=%s bgRatio=%.3f textRatio=%.3f leak=%.3f conf=%.3f raw=%v clean=%v place=%v text=%v src=%q",
 				filepath.Base(relPath), i, seg.Kind, seg.TextDirection,
 				seg.BgHex, seg.FgHex, seg.BgRatio, seg.TextRatio, seg.BorderLeakRatio,
-				seg.Confidence, seg.RawRect, seg.InscribedRect, seg.TextRect, sources[i])
+				seg.Confidence, seg.RawRect, seg.CleanRect, seg.PlacementRect, seg.TextRect, sources[i])
 		}
 
 		sheet := renderComparisonSheet(img, results)
