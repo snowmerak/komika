@@ -109,7 +109,8 @@ const DEFAULT_TRANSLATION_SETTINGS: TranslationSettings = {
   enabled: false,
   autoTranslate: false,
   endpoint: "http://macstudio:1234/v1",
-  model: "qwen4-35b-a3b-uncensored",
+  model: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
+  translationModel: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
   apiKey: "",
   targetLanguage: "Korean",
   reasoningMode: "none",
@@ -1154,13 +1155,14 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
   const modelField = document.createElement("label");
   modelField.className = "reader__translation-field";
   const modelLabel = document.createElement("span");
-  modelLabel.textContent = "Vision model";
+  modelLabel.textContent = "Detection & OCR model (bbox + source)";
   const modelRow = document.createElement("div");
   modelRow.className = "reader__translation-model-row";
   const modelInput = document.createElement("input");
   modelInput.type = "text";
   modelInput.className = "mp-input";
   modelInput.value = state.translationSettings.model;
+  modelInput.placeholder = "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp";
   const modelListId = "komika-translation-models";
   modelInput.setAttribute("list", modelListId);
   const datalist = document.createElement("datalist");
@@ -1206,6 +1208,23 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
   );
   modelRow.append(modelInput, loadModelsBtn, datalist);
   modelField.append(modelLabel, modelRow);
+
+  const translationModelField = document.createElement("label");
+  translationModelField.className = "reader__translation-field";
+  const translationModelLabel = document.createElement("span");
+  translationModelLabel.textContent = "Translation model";
+  const translationModelInput = document.createElement("input");
+  translationModelInput.type = "text";
+  translationModelInput.className = "mp-input";
+  translationModelInput.value =
+    state.translationSettings.translationModel || state.translationSettings.model;
+  translationModelInput.placeholder = "Same as OCR model (single-pass VLM)";
+  translationModelInput.setAttribute("list", modelListId);
+  const translationModelHint = document.createElement("span");
+  translationModelHint.className = "reader__translation-hint";
+  translationModelHint.textContent =
+    "Same model = 1-pass VLM. Different model = OCR (bbox+source) -> text translation pass.";
+  translationModelField.append(translationModelLabel, translationModelInput, translationModelHint);
 
   const langField = document.createElement("label");
   langField.className = "reader__translation-field";
@@ -1335,6 +1354,7 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
         autoTranslate: state.translationSettings.autoTranslate,
         endpoint: endpointInput.value,
         model: modelInput.value,
+        translationModel: translationModelInput.value,
         apiKey: apiKeyInput.value,
         targetLanguage: langInput.value,
         reasoningMode: reasoningSelect.value,
@@ -1372,6 +1392,7 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
   form.append(
     endpointField,
     modelField,
+    translationModelField,
     langField,
     reasoningField,
     apiKeyField,

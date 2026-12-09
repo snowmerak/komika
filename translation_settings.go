@@ -15,7 +15,7 @@ import (
 
 const (
 	defaultTranslationEndpoint       = "http://macstudio:1234/v1"
-	defaultTranslationModel          = "qwen4-35b-a3b-uncensored"
+	defaultTranslationModel          = "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp"
 	defaultTranslationTargetLanguage = "Korean"
 	defaultTranslationReasoningMode  = "none"
 	defaultTranslationPrefetchAhead  = 2
@@ -24,25 +24,27 @@ const (
 
 // TranslationSettings controls still-image bubble overlay display and automatic VLM translation.
 type TranslationSettings struct {
-	Enabled        bool   `json:"enabled"`
-	AutoTranslate  bool   `json:"autoTranslate"`
-	Endpoint       string `json:"endpoint"`
-	Model          string `json:"model"`
-	APIKey         string `json:"apiKey"`
-	TargetLanguage string `json:"targetLanguage"`
-	ReasoningMode  string `json:"reasoningMode"` // "none" | "default"
-	PrefetchAhead  int    `json:"prefetchAhead"` // 0..10 pages ahead
+	Enabled          bool   `json:"enabled"`
+	AutoTranslate    bool   `json:"autoTranslate"`
+	Endpoint         string `json:"endpoint"`
+	Model            string `json:"model"`
+	TranslationModel string `json:"translationModel"`
+	APIKey           string `json:"apiKey"`
+	TargetLanguage   string `json:"targetLanguage"`
+	ReasoningMode    string `json:"reasoningMode"` // "none" | "default"
+	PrefetchAhead    int    `json:"prefetchAhead"` // 0..10 pages ahead
 }
 
 type diskTranslationSettings struct {
-	Enabled        bool   `json:"enabled"`
-	AutoTranslate  *bool  `json:"autoTranslate"`
-	Endpoint       string `json:"endpoint"`
-	Model          string `json:"model"`
-	APIKey         string `json:"apiKey"`
-	TargetLanguage string `json:"targetLanguage"`
-	ReasoningMode  string `json:"reasoningMode"`
-	PrefetchAhead  *int   `json:"prefetchAhead"`
+	Enabled          bool   `json:"enabled"`
+	AutoTranslate    *bool  `json:"autoTranslate"`
+	Endpoint         string `json:"endpoint"`
+	Model            string `json:"model"`
+	TranslationModel string `json:"translationModel"`
+	APIKey           string `json:"apiKey"`
+	TargetLanguage   string `json:"targetLanguage"`
+	ReasoningMode    string `json:"reasoningMode"`
+	PrefetchAhead    *int   `json:"prefetchAhead"`
 }
 
 // TranslationStore owns in-memory translation settings and atomic JSON persistence.
@@ -54,14 +56,15 @@ type TranslationStore struct {
 
 func defaultTranslationSettings() TranslationSettings {
 	return TranslationSettings{
-		Enabled:        false,
-		AutoTranslate:  false,
-		Endpoint:       defaultTranslationEndpoint,
-		Model:          defaultTranslationModel,
-		APIKey:         "",
-		TargetLanguage: defaultTranslationTargetLanguage,
-		ReasoningMode:  defaultTranslationReasoningMode,
-		PrefetchAhead:  defaultTranslationPrefetchAhead,
+		Enabled:          false,
+		AutoTranslate:    false,
+		Endpoint:         defaultTranslationEndpoint,
+		Model:            defaultTranslationModel,
+		TranslationModel: defaultTranslationModel,
+		APIKey:           "",
+		TargetLanguage:   defaultTranslationTargetLanguage,
+		ReasoningMode:    defaultTranslationReasoningMode,
+		PrefetchAhead:    defaultTranslationPrefetchAhead,
 	}
 }
 
@@ -108,14 +111,15 @@ func (s *TranslationStore) load() error {
 		autoTranslate = *disk.AutoTranslate
 	}
 	norm, err := normalizeTranslationSettings(TranslationSettings{
-		Enabled:        disk.Enabled,
-		AutoTranslate:  autoTranslate,
-		Endpoint:       disk.Endpoint,
-		Model:          disk.Model,
-		APIKey:         disk.APIKey,
-		TargetLanguage: disk.TargetLanguage,
-		ReasoningMode:  disk.ReasoningMode,
-		PrefetchAhead:  prefetchAhead,
+		Enabled:          disk.Enabled,
+		AutoTranslate:    autoTranslate,
+		Endpoint:         disk.Endpoint,
+		Model:            disk.Model,
+		TranslationModel: disk.TranslationModel,
+		APIKey:           disk.APIKey,
+		TargetLanguage:   disk.TargetLanguage,
+		ReasoningMode:    disk.ReasoningMode,
+		PrefetchAhead:    prefetchAhead,
 	})
 	if err != nil {
 		return err
@@ -153,6 +157,10 @@ func normalizeTranslationSettings(in TranslationSettings) (TranslationSettings, 
 	if model == "" {
 		model = defaultTranslationModel
 	}
+	translationModel := strings.TrimSpace(in.TranslationModel)
+	if translationModel == "" {
+		translationModel = model
+	}
 	targetLang := strings.TrimSpace(in.TargetLanguage)
 	if targetLang == "" {
 		targetLang = defaultTranslationTargetLanguage
@@ -168,14 +176,15 @@ func normalizeTranslationSettings(in TranslationSettings) (TranslationSettings, 
 		return TranslationSettings{}, fmt.Errorf("prefetchAhead must be between 0 and %d", maxTranslationPrefetchAhead)
 	}
 	return TranslationSettings{
-		Enabled:        in.Enabled,
-		AutoTranslate:  in.AutoTranslate,
-		Endpoint:       endpoint,
-		Model:          model,
-		APIKey:         strings.TrimSpace(in.APIKey),
-		TargetLanguage: targetLang,
-		ReasoningMode:  reasoningMode,
-		PrefetchAhead:  in.PrefetchAhead,
+		Enabled:          in.Enabled,
+		AutoTranslate:    in.AutoTranslate,
+		Endpoint:         endpoint,
+		Model:            model,
+		TranslationModel: translationModel,
+		APIKey:           strings.TrimSpace(in.APIKey),
+		TargetLanguage:   targetLang,
+		ReasoningMode:    reasoningMode,
+		PrefetchAhead:    in.PrefetchAhead,
 	}, nil
 }
 
@@ -243,13 +252,18 @@ func (s *TranslationStore) persistLocked(candidate TranslationSettings) error {
 	return nil
 }
 
-// translationConfigKey uniquely identifies settings affecting VLM output (excluding Enabled and raw APIKey).
+// translationConfigKey uniquely identifies settings affecting VLM output (excluding Enabled, AutoTranslate, and raw APIKey).
 func translationConfigKey(s TranslationSettings) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{
+	parts := []string{
 		s.Endpoint,
 		s.Model,
 		s.TargetLanguage,
 		s.ReasoningMode,
-	}, "\x00")))
+	}
+	trModel := strings.TrimSpace(s.TranslationModel)
+	if trModel != "" && trModel != s.Model {
+		parts = append(parts, trModel)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
 }

@@ -202,6 +202,7 @@ export interface TranslationSettings {
     "autoTranslate": boolean;
     "endpoint": string;
     "model": string;
+    "translationModel": string;
     "apiKey": string;
     "targetLanguage": string;
 

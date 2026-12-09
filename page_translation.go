@@ -547,19 +547,64 @@ func translateStreamWithDecoder(
 		return nil, false, err
 	}
 
-	rawContent, err := callTranslationVLM(ctx, client, cfg, jpegBytes)
-	if err != nil {
-		return nil, false, err
+	trModel := strings.TrimSpace(cfg.TranslationModel)
+	if trModel == "" {
+		trModel = cfg.Model
 	}
 
-	bubbles, err := parseVLMTranslationResponse(rawContent, img, crop, origBounds)
-	if err != nil {
-		return nil, false, err
+	var (
+		bubbles   []TranslatedBubble
+		usedModel string
+	)
+	if trModel == cfg.Model {
+		rawContent, err := callTranslationVLM(ctx, client, cfg, jpegBytes)
+		if err != nil {
+			return nil, false, err
+		}
+		bubbles, err = parseVLMTranslationResponse(rawContent, img, crop, origBounds)
+		if err != nil {
+			return nil, false, err
+		}
+		usedModel = cfg.Model
+	} else {
+		rawOCR, err := callDetectionOCRVLM(ctx, client, cfg, jpegBytes)
+		if err != nil {
+			return nil, false, err
+		}
+		detected, err := parseVLMDetectionResponse(rawOCR, img, crop, origBounds)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(detected) > 0 {
+			rawTr, err := callTextTranslationLLM(ctx, client, cfg, trModel, detected)
+			if err != nil {
+				return nil, false, err
+			}
+			translatedTexts, err := parseTextTranslationResponse(rawTr, len(detected))
+			if err != nil {
+				return nil, false, err
+			}
+			bubbles = make([]TranslatedBubble, 0, len(detected))
+			for i, b := range detected {
+				tr := ""
+				if i < len(translatedTexts) {
+					tr = strings.TrimSpace(translatedTexts[i])
+				}
+				if tr == "" {
+					continue
+				}
+				b.Translation = tr
+				bubbles = append(bubbles, b)
+			}
+		} else {
+			bubbles = detected
+		}
+		usedModel = cfg.Model + " -> " + trModel
 	}
 
 	out := &PageTranslation{
 		PageIndex: pageIndex,
-		Model:     cfg.Model,
+		Model:     usedModel,
 		Bubbles:   bubbles,
 	}
 	if diskCache != nil && diskKey != "" && ctx.Err() == nil {
@@ -767,7 +812,7 @@ func sampleBubbleColors(img image.Image, rect image.Rectangle) (string, string) 
 	return bgHex, fgHex
 }
 
-// Ordered JSON schema structs guarantee bbox_2d -> source -> translation generation order.
+// Generic schema/request helpers for single-pass VLM, Stage-1 OCR, and Stage-2 text translation.
 type vlmIntArraySchema struct {
 	Type     string            `json:"type"`
 	Items    vlmPrimitiveField `json:"items"`
@@ -785,11 +830,21 @@ type vlmBubbleSchemaProps struct {
 	Translation vlmPrimitiveField `json:"translation"`
 }
 
+type vlmOCRSchemaProps struct {
+	BBox2D vlmIntArraySchema `json:"bbox_2d"`
+	Source vlmPrimitiveField `json:"source"`
+}
+
+type vlmTextTranslationItemProps struct {
+	ID          vlmPrimitiveField `json:"id"`
+	Translation vlmPrimitiveField `json:"translation"`
+}
+
 type vlmBubbleItemSchema struct {
-	Type                 string               `json:"type"`
-	Properties           vlmBubbleSchemaProps `json:"properties"`
-	Required             []string             `json:"required"`
-	AdditionalProperties bool                 `json:"additionalProperties"`
+	Type                 string   `json:"type"`
+	Properties           any      `json:"properties"`
+	Required             []string `json:"required"`
+	AdditionalProperties bool     `json:"additionalProperties"`
 }
 
 type vlmBubblesPropSchema struct {
@@ -798,14 +853,18 @@ type vlmBubblesPropSchema struct {
 }
 
 type vlmRootProps struct {
-	Bubbles vlmBubblesPropSchema `json:"bubbles"`
+	Bubbles *vlmBubblesPropSchema `json:"bubbles,omitempty"`
+}
+
+type vlmTextTranslationRootProps struct {
+	Translations *vlmBubblesPropSchema `json:"translations,omitempty"`
 }
 
 type vlmRootSchema struct {
-	Type                 string       `json:"type"`
-	Properties           vlmRootProps `json:"properties"`
-	Required             []string     `json:"required"`
-	AdditionalProperties bool         `json:"additionalProperties"`
+	Type                 string   `json:"type"`
+	Properties           any      `json:"properties"`
+	Required             []string `json:"required"`
+	AdditionalProperties bool     `json:"additionalProperties"`
 }
 
 type vlmJSONSchemaWrapper struct {
@@ -843,6 +902,15 @@ type vlmChatRequest struct {
 	Messages        []vlmMessage       `json:"messages"`
 }
 
+func bboxIntArraySchema() vlmIntArraySchema {
+	return vlmIntArraySchema{
+		Type:     "array",
+		Items:    vlmPrimitiveField{Type: "integer"},
+		MinItems: 4,
+		MaxItems: 4,
+	}
+}
+
 func buildTranslationSchema() *vlmResponseFormat {
 	return &vlmResponseFormat{
 		Type: "json_schema",
@@ -852,17 +920,12 @@ func buildTranslationSchema() *vlmResponseFormat {
 			Schema: vlmRootSchema{
 				Type: "object",
 				Properties: vlmRootProps{
-					Bubbles: vlmBubblesPropSchema{
+					Bubbles: &vlmBubblesPropSchema{
 						Type: "array",
 						Items: vlmBubbleItemSchema{
 							Type: "object",
 							Properties: vlmBubbleSchemaProps{
-								BBox2D: vlmIntArraySchema{
-									Type:     "array",
-									Items:    vlmPrimitiveField{Type: "integer"},
-									MinItems: 4,
-									MaxItems: 4,
-								},
+								BBox2D:      bboxIntArraySchema(),
 								Source:      vlmPrimitiveField{Type: "string"},
 								Translation: vlmPrimitiveField{Type: "string"},
 							},
@@ -878,6 +941,69 @@ func buildTranslationSchema() *vlmResponseFormat {
 	}
 }
 
+func buildDetectionOCRSchema() *vlmResponseFormat {
+	return &vlmResponseFormat{
+		Type: "json_schema",
+		JSONSchema: vlmJSONSchemaWrapper{
+			Name:   "manga_ocr_bubbles",
+			Strict: true,
+			Schema: vlmRootSchema{
+				Type: "object",
+				Properties: vlmRootProps{
+					Bubbles: &vlmBubblesPropSchema{
+						Type: "array",
+						Items: vlmBubbleItemSchema{
+							Type: "object",
+							Properties: vlmOCRSchemaProps{
+								BBox2D: bboxIntArraySchema(),
+								Source: vlmPrimitiveField{Type: "string"},
+							},
+							Required:             []string{"bbox_2d", "source"},
+							AdditionalProperties: false,
+						},
+					},
+				},
+				Required:             []string{"bubbles"},
+				AdditionalProperties: false,
+			},
+		},
+	}
+}
+
+func buildTextTranslationSchema() *vlmResponseFormat {
+	return &vlmResponseFormat{
+		Type: "json_schema",
+		JSONSchema: vlmJSONSchemaWrapper{
+			Name:   "manga_text_translation",
+			Strict: true,
+			Schema: vlmRootSchema{
+				Type: "object",
+				Properties: vlmTextTranslationRootProps{
+					Translations: &vlmBubblesPropSchema{
+						Type: "array",
+						Items: vlmBubbleItemSchema{
+							Type: "object",
+							Properties: vlmTextTranslationItemProps{
+								ID:          vlmPrimitiveField{Type: "integer"},
+								Translation: vlmPrimitiveField{Type: "string"},
+							},
+							Required:             []string{"id", "translation"},
+							AdditionalProperties: false,
+						},
+					},
+				},
+				Required:             []string{"translations"},
+				AdditionalProperties: false,
+			},
+		},
+	}
+}
+
+func isKoreanTargetLanguage(lang string) bool {
+	lower := strings.ToLower(strings.TrimSpace(lang))
+	return lower == "korean" || lower == "ko" || strings.TrimSpace(lang) == "한국어"
+}
+
 func buildTranslationPrompts(targetLanguage string) (string, string) {
 	lang := strings.TrimSpace(targetLanguage)
 	if lang == "" {
@@ -887,8 +1013,7 @@ func buildTranslationPrompts(targetLanguage string) (string, string) {
 		"You are a professional manga speech-bubble localizer, OCR reader, and %s translator. Output ONLY valid JSON matching the schema.",
 		lang,
 	)
-	lower := strings.ToLower(lang)
-	if lower == "korean" || lower == "ko" || lang == "한국어" {
+	if isKoreanTargetLanguage(lang) {
 		sys += " Write every translation strictly in natural Korean Hangul only — never output Chinese characters (hanzi) or Japanese kana/kanji in the translation field."
 	}
 
@@ -902,32 +1027,68 @@ func buildTranslationPrompts(targetLanguage string) (string, string) {
 	return sys, user
 }
 
-func callTranslationVLM(ctx context.Context, client *http.Client, cfg TranslationSettings, jpegBytes []byte) (string, error) {
-	sysPrompt, userPrompt := buildTranslationPrompts(cfg.TargetLanguage)
-	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+func buildDetectionOCRPrompts() (string, string) {
+	sys := "You are a professional manga speech-bubble detector and OCR reader. Output ONLY valid JSON matching the schema."
+	user := "Locate every dialogue speech bubble and narration text box in this manga page (skip sound effects/SFX and page titles/headers). " +
+		"Group all text lines inside a single bubble lobe into ONE entry; if two bubble lobes are joined, either cover the full bubble or emit one entry per lobe so no text is left uncovered. " +
+		"For each entry return: bbox_2d ([x1,y1,x2,y2] in 0..1000 coordinates tightly enclosing the text area inside the bubble), " +
+		"source (exact original dialogue text, ignoring small furigana)."
+	return sys, user
+}
 
-	messages := []vlmMessage{
-		{Role: "system", Content: sysPrompt},
-		{
-			Role: "user",
-			Content: []vlmContentPart{
-				{Type: "image_url", ImageURL: &vlmImageURL{URL: dataURL}},
-				{Type: "text", Text: userPrompt},
-			},
-		},
+func buildTextTranslationPrompts(targetLanguage string, bubbles []TranslatedBubble) (string, string) {
+	lang := strings.TrimSpace(targetLanguage)
+	if lang == "" {
+		lang = defaultTranslationTargetLanguage
+	}
+	sys := fmt.Sprintf(
+		"You are a professional manga dialogue %s translator. Translate each extracted speech-bubble line using the other bubbles on the same page for context, keeping speaker tone and pronouns consistent. Output ONLY valid JSON matching the schema.",
+		lang,
+	)
+	if isKoreanTargetLanguage(lang) {
+		sys += " Write every translation strictly in natural Korean Hangul only — never output Chinese characters (hanzi) or Japanese kana/kanji in the translation field."
 	}
 
+	type trInputItem struct {
+		ID     int    `json:"id"`
+		Source string `json:"source"`
+	}
+	items := make([]trInputItem, len(bubbles))
+	for i, b := range bubbles {
+		items[i] = trInputItem{
+			ID:     i,
+			Source: b.Source,
+		}
+	}
+	encoded, _ := json.Marshal(items)
+	user := fmt.Sprintf(
+		"Translate each speech-bubble line (0-based id matching the input array) into natural %s manga dialogue. "+
+			"Return every item with its id and translation:\n%s",
+		lang,
+		string(encoded),
+	)
+	return sys, user
+}
+
+func callOpenAIChatWithFallback(
+	ctx context.Context,
+	client *http.Client,
+	cfg TranslationSettings,
+	model string,
+	messages []vlmMessage,
+	responseFormat *vlmResponseFormat,
+) (string, error) {
 	reasoningEffort := ""
 	if cfg.ReasoningMode == "none" {
 		reasoningEffort = "none"
 	}
 
 	reqPayload := vlmChatRequest{
-		Model:           cfg.Model,
+		Model:           model,
 		Temperature:     0.2,
 		MaxTokens:       translationMaxTokens,
 		ReasoningEffort: reasoningEffort,
-		ResponseFormat:  buildTranslationSchema(),
+		ResponseFormat:  responseFormat,
 		Messages:        messages,
 	}
 
@@ -950,6 +1111,47 @@ func callTranslationVLM(ctx context.Context, client *http.Client, cfg Translatio
 		return "", err2
 	}
 	return "", err
+}
+
+func callTranslationVLM(ctx context.Context, client *http.Client, cfg TranslationSettings, jpegBytes []byte) (string, error) {
+	sysPrompt, userPrompt := buildTranslationPrompts(cfg.TargetLanguage)
+	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+	messages := []vlmMessage{
+		{Role: "system", Content: sysPrompt},
+		{
+			Role: "user",
+			Content: []vlmContentPart{
+				{Type: "image_url", ImageURL: &vlmImageURL{URL: dataURL}},
+				{Type: "text", Text: userPrompt},
+			},
+		},
+	}
+	return callOpenAIChatWithFallback(ctx, client, cfg, cfg.Model, messages, buildTranslationSchema())
+}
+
+func callDetectionOCRVLM(ctx context.Context, client *http.Client, cfg TranslationSettings, jpegBytes []byte) (string, error) {
+	sysPrompt, userPrompt := buildDetectionOCRPrompts()
+	dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBytes)
+	messages := []vlmMessage{
+		{Role: "system", Content: sysPrompt},
+		{
+			Role: "user",
+			Content: []vlmContentPart{
+				{Type: "image_url", ImageURL: &vlmImageURL{URL: dataURL}},
+				{Type: "text", Text: userPrompt},
+			},
+		},
+	}
+	return callOpenAIChatWithFallback(ctx, client, cfg, cfg.Model, messages, buildDetectionOCRSchema())
+}
+
+func callTextTranslationLLM(ctx context.Context, client *http.Client, cfg TranslationSettings, model string, bubbles []TranslatedBubble) (string, error) {
+	sysPrompt, userPrompt := buildTextTranslationPrompts(cfg.TargetLanguage, bubbles)
+	messages := []vlmMessage{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userPrompt},
+	}
+	return callOpenAIChatWithFallback(ctx, client, cfg, model, messages, buildTextTranslationSchema())
 }
 
 func postChatCompletions(
@@ -1037,31 +1239,32 @@ func cleanVLMJSONContent(raw string) string {
 	return strings.TrimSpace(s)
 }
 
-func parseVLMTranslationResponse(
-	rawContent string,
-	origImg image.Image,
-	crop image.Rectangle,
-	origBounds image.Rectangle,
-) ([]TranslatedBubble, error) {
+func parseRawBubbleList(rawContent string) ([]rawVLMBubble, error) {
 	cleaned := cleanVLMJSONContent(rawContent)
 	if cleaned == "" {
 		return nil, errors.New("empty translation JSON")
 	}
 
-	var items []rawVLMBubble
 	var wrapper struct {
 		Bubbles []rawVLMBubble `json:"bubbles"`
 	}
 	if err := json.Unmarshal([]byte(cleaned), &wrapper); err == nil && wrapper.Bubbles != nil {
-		items = wrapper.Bubbles
-	} else {
-		var arr []rawVLMBubble
-		if err2 := json.Unmarshal([]byte(cleaned), &arr); err2 != nil {
-			return nil, fmt.Errorf("parse translation JSON: %w", err2)
-		}
-		items = arr
+		return wrapper.Bubbles, nil
 	}
+	var arr []rawVLMBubble
+	if err2 := json.Unmarshal([]byte(cleaned), &arr); err2 != nil {
+		return nil, fmt.Errorf("parse translation JSON: %w", err2)
+	}
+	return arr, nil
+}
 
+func mapRawBubblesToNormalized(
+	items []rawVLMBubble,
+	origImg image.Image,
+	crop image.Rectangle,
+	origBounds image.Rectangle,
+	requireTranslation bool,
+) ([]TranslatedBubble, error) {
 	origW := float64(origBounds.Dx())
 	origH := float64(origBounds.Dy())
 	cropW := float64(crop.Dx())
@@ -1083,12 +1286,16 @@ func parseVLMTranslationResponse(
 		if translation == "" {
 			translation = strings.TrimSpace(it.Korean)
 		}
-		if translation == "" {
-			continue
-		}
 		source := strings.TrimSpace(it.Source)
 		if source == "" {
 			source = strings.TrimSpace(it.TextContent)
+		}
+		if requireTranslation {
+			if translation == "" {
+				continue
+			}
+		} else if source == "" {
+			continue
 		}
 
 		x1, y1, x2, y2 := coords[0], coords[1], coords[2], coords[3]
@@ -1134,6 +1341,82 @@ func parseVLMTranslationResponse(
 			BackgroundColor: bgHex,
 			TextColor:       fgHex,
 		})
+	}
+	return out, nil
+}
+
+func parseVLMTranslationResponse(
+	rawContent string,
+	origImg image.Image,
+	crop image.Rectangle,
+	origBounds image.Rectangle,
+) ([]TranslatedBubble, error) {
+	items, err := parseRawBubbleList(rawContent)
+	if err != nil {
+		return nil, err
+	}
+	return mapRawBubblesToNormalized(items, origImg, crop, origBounds, true)
+}
+
+func parseVLMDetectionResponse(
+	rawContent string,
+	origImg image.Image,
+	crop image.Rectangle,
+	origBounds image.Rectangle,
+) ([]TranslatedBubble, error) {
+	items, err := parseRawBubbleList(rawContent)
+	if err != nil {
+		return nil, err
+	}
+	return mapRawBubblesToNormalized(items, origImg, crop, origBounds, false)
+}
+
+func parseTextTranslationResponse(rawContent string, expectedCount int) ([]string, error) {
+	cleaned := cleanVLMJSONContent(rawContent)
+	if cleaned == "" {
+		return nil, errors.New("empty text translation JSON")
+	}
+
+	type rawTextItem struct {
+		ID          *int   `json:"id"`
+		Translation string `json:"translation"`
+		Korean      string `json:"korean"`
+	}
+
+	var items []rawTextItem
+	var wrapper struct {
+		Translations []rawTextItem `json:"translations"`
+		Bubbles      []rawTextItem `json:"bubbles"`
+	}
+	if err := json.Unmarshal([]byte(cleaned), &wrapper); err == nil && wrapper.Translations != nil {
+		items = wrapper.Translations
+	} else if err == nil && wrapper.Bubbles != nil {
+		items = wrapper.Bubbles
+	} else if err2 := json.Unmarshal([]byte(cleaned), &items); err2 != nil {
+		var strs []string
+		if err3 := json.Unmarshal([]byte(cleaned), &strs); err3 != nil {
+			return nil, fmt.Errorf("parse text translation JSON: %w", err2)
+		}
+		out := make([]string, expectedCount)
+		for i := 0; i < expectedCount && i < len(strs); i++ {
+			out[i] = strings.TrimSpace(strs[i])
+		}
+		return out, nil
+	}
+
+	out := make([]string, expectedCount)
+	for pos, it := range items {
+		tr := strings.TrimSpace(it.Translation)
+		if tr == "" {
+			tr = strings.TrimSpace(it.Korean)
+		}
+		idx := pos
+		if it.ID != nil {
+			idx = *it.ID
+		}
+		if idx >= 0 && idx < expectedCount {
+			out[idx] = tr
+		}
 	}
 	return out, nil
 }

@@ -60,7 +60,12 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 	if got.Enabled || got.AutoTranslate {
 		t.Fatalf("expected translation Show and Auto disabled by default: %+v", got)
 	}
-	if got.Endpoint != defaultTranslationEndpoint || got.Model != defaultTranslationModel || got.ReasoningMode != "none" || got.PrefetchAhead != defaultTranslationPrefetchAhead {
+	expectedDefaultModel := "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp"
+	if got.Endpoint != defaultTranslationEndpoint ||
+		got.Model != expectedDefaultModel ||
+		got.TranslationModel != expectedDefaultModel ||
+		got.ReasoningMode != "none" ||
+		got.PrefetchAhead != defaultTranslationPrefetchAhead {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
 
@@ -95,19 +100,25 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 	}
 
 	updated, err := store.Update(TranslationSettings{
-		Enabled:        true,
-		AutoTranslate:  false,
-		Endpoint:       "http://127.0.0.1:8080/v1/",
-		Model:          "custom-vlm",
-		APIKey:         "secret-key",
-		TargetLanguage: "English",
-		ReasoningMode:  "default",
-		PrefetchAhead:  0,
+		Enabled:          true,
+		AutoTranslate:    false,
+		Endpoint:         "http://127.0.0.1:8080/v1/",
+		Model:            "ocr-vlm",
+		TranslationModel: "translator-llm",
+		APIKey:           "secret-key",
+		TargetLanguage:   "English",
+		ReasoningMode:    "default",
+		PrefetchAhead:    0,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Endpoint != "http://127.0.0.1:8080/v1" || updated.PrefetchAhead != 0 || !updated.Enabled || updated.AutoTranslate {
+	if updated.Endpoint != "http://127.0.0.1:8080/v1" ||
+		updated.PrefetchAhead != 0 ||
+		!updated.Enabled ||
+		updated.AutoTranslate ||
+		updated.Model != "ocr-vlm" ||
+		updated.TranslationModel != "translator-llm" {
 		t.Fatalf("unexpected updated settings: %+v", updated)
 	}
 
@@ -119,7 +130,16 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 		t.Fatalf("reloaded mismatch: got %+v want %+v", reloaded.Get(), updated)
 	}
 
-	// Legacy JSON without prefetchAhead or autoTranslate should migrate cleanly.
+	// Single-model translationConfigKey must stay invariant whether TranslationModel is empty or equal to Model,
+	// and must change when a distinct TranslationModel is configured.
+	kEmpty := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TargetLanguage: "Korean", ReasoningMode: "none"})
+	kSame := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TranslationModel: "m1", TargetLanguage: "Korean", ReasoningMode: "none"})
+	kSplit := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TranslationModel: "m2", TargetLanguage: "Korean", ReasoningMode: "none"})
+	if kEmpty != kSame || kSplit == kSame {
+		t.Fatalf("unexpected config key behavior: empty=%s same=%s split=%s", kEmpty, kSame, kSplit)
+	}
+
+	// Legacy JSON without prefetchAhead, autoTranslate, or translationModel should migrate cleanly.
 	legacyDir := t.TempDir()
 	legacyJSON := `{"enabled":true,"endpoint":"http://macstudio:1234/v1","model":"qwen4-35b-a3b-uncensored","apiKey":"","targetLanguage":"Korean","reasoningMode":"none"}`
 	if err := os.WriteFile(filepath.Join(legacyDir, "translation.json"), []byte(legacyJSON), 0o600); err != nil {
@@ -129,8 +149,10 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrated.Get().PrefetchAhead != defaultTranslationPrefetchAhead || !migrated.Get().AutoTranslate {
-		t.Fatalf("expected legacy migration prefetchAhead=%d and autoTranslate=true, got %+v", defaultTranslationPrefetchAhead, migrated.Get())
+	if migrated.Get().PrefetchAhead != defaultTranslationPrefetchAhead ||
+		!migrated.Get().AutoTranslate ||
+		migrated.Get().TranslationModel != "qwen4-35b-a3b-uncensored" {
+		t.Fatalf("expected legacy migration defaults, got %+v", migrated.Get())
 	}
 }
 
@@ -201,6 +223,26 @@ func TestTranslationSchemaFieldOrder(t *testing.T) {
 	iTrans := strings.Index(s, `"translation"`)
 	if !(iBBox >= 0 && iBBox < iSrc && iSrc < iTrans) {
 		t.Fatalf("expected bbox_2d < source < translation in schema, got: %s", s)
+	}
+
+	rawOCR, err := json.Marshal(buildDetectionOCRSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sOCR := string(rawOCR)
+	oBBox := strings.Index(sOCR, `"bbox_2d"`)
+	oSrc := strings.Index(sOCR, `"source"`)
+	if !(oBBox >= 0 && oBBox < oSrc) || strings.Contains(sOCR, `"translation"`) {
+		t.Fatalf("unexpected OCR schema: %s", sOCR)
+	}
+
+	rawText, err := json.Marshal(buildTextTranslationSchema())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sText := string(rawText)
+	if !strings.Contains(sText, `"translations"`) || !strings.Contains(sText, `"id"`) || !strings.Contains(sText, `"translation"`) {
+		t.Fatalf("unexpected text translation schema: %s", sText)
 	}
 }
 
@@ -1080,6 +1122,129 @@ func TestBatchQueuePersistenceAndAutoResume(t *testing.T) {
 	again, err := svc2.resumePersistedBatchTranslation()
 	if err != nil || again != nil {
 		t.Fatalf("expected second resume call to be a no-op, got status=%+v err=%v", again, err)
+	}
+}
+
+func TestTranslatePageTwoStageSplitModels(t *testing.T) {
+	var ocrCalls atomic.Int32
+	var trCalls atomic.Int32
+	var emptyOCR atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Model {
+		case "ocr-vision-model":
+			ocrCalls.Add(1)
+			if len(req.Messages) < 2 || !strings.Contains(string(req.Messages[1].Content), `"image_url"`) {
+				http.Error(w, "expected image_url for OCR model", http.StatusBadRequest)
+				return
+			}
+			if emptyOCR.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{
+						"message": map[string]any{"content": `{"bubbles":[]}`},
+					}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{"bubbles":[{"bbox_2d":[100,100,450,450],"source":"おはよう"},{"bbox_2d":[520,520,880,880],"source":"ありがとう"}]}`,
+					},
+				}},
+			})
+		case "text-translator-model":
+			trCalls.Add(1)
+			if len(req.Messages) < 2 || strings.Contains(string(req.Messages[1].Content), `"image_url"`) {
+				http.Error(w, "text translator must not receive image_url", http.StatusBadRequest)
+				return
+			}
+			msgText := string(req.Messages[1].Content)
+			if !strings.Contains(msgText, "おはよう") || !strings.Contains(msgText, "ありがとう") {
+				http.Error(w, "missing extracted source texts in translation prompt", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{"translations":[{"id":0,"translation":"좋은 아침"},{"id":1,"translation":"고마워"}]}`,
+					},
+				}},
+			})
+		default:
+			http.Error(w, "unexpected model: "+req.Model, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	imgPath := makePaddedTestJPEG(t, "split-models.jpg", 26)
+	store, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewComicServiceWithStore(store)
+	if _, err := svc.UpdateTranslationSettings(TranslationSettings{
+		Enabled:          true,
+		Endpoint:         srv.URL + "/v1",
+		Model:            "ocr-vision-model",
+		TranslationModel: "text-translator-model",
+		TargetLanguage:   "Korean",
+		ReasoningMode:    "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.openPath(imgPath, false); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.TranslatePage(0, false)
+	if err != nil {
+		t.Fatalf("two-stage TranslatePage failed: %v", err)
+	}
+	if ocrCalls.Load() != 1 || trCalls.Load() != 1 {
+		t.Fatalf("expected 1 OCR + 1 translation call, got ocr=%d tr=%d", ocrCalls.Load(), trCalls.Load())
+	}
+	if res.Model != "ocr-vision-model -> text-translator-model" {
+		t.Fatalf("unexpected combined Model field: %q", res.Model)
+	}
+	if len(res.Bubbles) != 2 ||
+		res.Bubbles[0].Source != "おはよう" || res.Bubbles[0].Translation != "좋은 아침" ||
+		res.Bubbles[1].Source != "ありがとう" || res.Bubbles[1].Translation != "고마워" {
+		t.Fatalf("unexpected merged bubbles: %+v", res.Bubbles)
+	}
+
+	// Second call hits memory cache cleanly without extra calls.
+	cached, err := svc.TranslatePage(0, false)
+	if err != nil || len(cached.Bubbles) != 2 || ocrCalls.Load() != 1 || trCalls.Load() != 1 {
+		t.Fatalf("expected cache hit with no extra calls, got res=%+v err=%v ocr=%d tr=%d", cached, err, ocrCalls.Load(), trCalls.Load())
+	}
+
+	// Empty OCR output (0 bubbles) must skip Stage 2 text translation call.
+	emptyOCR.Store(true)
+	resEmpty, err := svc.TranslatePage(0, true)
+	if err != nil {
+		t.Fatalf("empty OCR forced TranslatePage failed: %v", err)
+	}
+	if len(resEmpty.Bubbles) != 0 || ocrCalls.Load() != 2 || trCalls.Load() != 1 {
+		t.Fatalf("expected 0 bubbles and Stage 2 skipped, got bubbles=%d ocr=%d tr=%d", len(resEmpty.Bubbles), ocrCalls.Load(), trCalls.Load())
 	}
 }
 
