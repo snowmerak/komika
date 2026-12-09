@@ -219,6 +219,24 @@ function sanitizeColor(value: string | undefined, fallback: string): string {
   return fallback;
 }
 
+const BUBBLE_BG_ALPHA = 0.82;
+const BUBBLE_SHADOW_ALPHA = 0.65;
+
+export function hexColorWithAlpha(hex: string, alpha: number): string {
+  const a = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+  const clean = sanitizeColor(hex, "#ffffff");
+  if (clean.length === 4) {
+    const r = Number.parseInt(clean[1]! + clean[1]!, 16);
+    const g = Number.parseInt(clean[2]! + clean[2]!, 16);
+    const b = Number.parseInt(clean[3]! + clean[3]!, 16);
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+  const r = Number.parseInt(clean.slice(1, 3), 16);
+  const g = Number.parseInt(clean.slice(3, 5), 16);
+  const b = Number.parseInt(clean.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
 const PARAGRAPH_BREAK_TOKEN = "\u0000";
 
 export function normalizeBubbleTranslationText(raw: string): string {
@@ -531,9 +549,9 @@ export function renderTranslationOverlay(
     box.dataset.baseW = String(rect.width);
     box.dataset.baseH = String(rect.height);
     applyBubbleRectStyle(box, rect);
-    box.style.backgroundColor = bg;
+    box.style.backgroundColor = hexColorWithAlpha(bg, BUBBLE_BG_ALPHA);
     if (!hasMask) {
-      box.style.boxShadow = `0 0 4px 2px ${bg}`;
+      box.style.boxShadow = `0 0 4px 2px ${hexColorWithAlpha(bg, BUBBLE_SHADOW_ALPHA)}`;
     }
     box.style.color = fg;
     if (bubble.source) {

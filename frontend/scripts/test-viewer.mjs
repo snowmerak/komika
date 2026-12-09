@@ -1538,6 +1538,14 @@ try {
     assert.equal(clampedTiny.height, 0.025);
   }
 
+  // hexColorWithAlpha preserves RGB channels and applies clamped alpha for #rrggbb and #rgb
+  {
+    assert.equal(translation.hexColorWithAlpha("#ffffff", 0.82), "rgba(255, 255, 255, 0.82)");
+    assert.equal(translation.hexColorWithAlpha("#0f8", 0.5), "rgba(0, 255, 136, 0.5)");
+    assert.equal(translation.hexColorWithAlpha("invalid", 0.82), "rgba(255, 255, 255, 0.82)");
+    assert.equal(translation.hexColorWithAlpha("#102030", 2), "rgba(16, 32, 48, 1)");
+  }
+
 
   console.log("test-viewer: ok");
 } finally {
