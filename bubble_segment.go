@@ -112,7 +112,7 @@ func AnalyzeBubbleRegionWithPeers(img image.Image, rawRect image.Rectangle, peer
 			encroachesPeer := false
 			for _, peer := range peerRects {
 				inter := floodRect.Intersect(peer)
-				if !inter.Empty() && inter.Dx()*inter.Dy()*4 > peer.Dx()*peer.Dy() {
+				if !inter.Empty() && inter.Dx()*inter.Dy()*10 > peer.Dx()*peer.Dy() {
 					encroachesPeer = true
 					break
 				}
@@ -295,6 +295,131 @@ func EncodeTextMaskPNGDataURL(res BubbleSegmentResult) string {
 		return ""
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+const (
+	bubbleOverlapGap     = 0.005
+	minResolvedBubbleDim = 0.028
+)
+
+// ResolveBubbleOverlaps separates overlapping adjacent speech-bubble rects in-place without merging or discarding entries.
+func ResolveBubbleOverlaps(bubbles []TranslatedBubble) {
+	if len(bubbles) < 2 {
+		return
+	}
+	clampAxis := func(pos, size *float64) {
+		if *size < minResolvedBubbleDim {
+			*size = minResolvedBubbleDim
+		}
+		if *size > 1.0 {
+			*size = 1.0
+		}
+		if *pos < 0 {
+			*pos = 0
+		}
+		if *pos+*size > 1.0 {
+			*pos = math.Max(0, 1.0-*size)
+		}
+	}
+
+	const maxPasses = 3
+	for pass := 0; pass < maxPasses; pass++ {
+		changed := false
+		for i := 0; i < len(bubbles); i++ {
+			for j := i + 1; j < len(bubbles); j++ {
+				a := &bubbles[i]
+				b := &bubbles[j]
+				ox := math.Min(a.X+a.Width, b.X+b.Width) - math.Max(a.X, b.X)
+				oy := math.Min(a.Y+a.Height, b.Y+b.Height) - math.Max(a.Y, b.Y)
+				if ox <= 0 || oy <= 0 {
+					continue
+				}
+				minArea := math.Min(a.Width*a.Height, b.Width*b.Height)
+				if minArea <= 0 || (ox*oy)/minArea >= 0.85 {
+					continue
+				}
+
+				minW := math.Min(a.Width, b.Width)
+				minH := math.Min(a.Height, b.Height)
+				if minW <= 0 || minH <= 0 {
+					continue
+				}
+
+				if ox/minW <= oy/minH {
+					left, right := a, b
+					if a.X+a.Width*0.5 > b.X+b.Width*0.5 {
+						left, right = b, a
+					}
+					need := ox + bubbleOverlapGap
+					slackL := math.Max(0, left.Width-minResolvedBubbleDim)
+					slackR := math.Max(0, right.Width-minResolvedBubbleDim)
+					maxTrim := slackL + slackR
+					if maxTrim <= 1e-6 {
+						continue
+					}
+					trimTotal := math.Min(need, maxTrim)
+					trimL := math.Min(slackL, trimTotal*0.5)
+					trimR := math.Min(slackR, trimTotal*0.5)
+					rem := trimTotal - (trimL + trimR)
+					if rem > 0 {
+						addL := math.Min(slackL-trimL, rem)
+						trimL += addL
+						rem -= addL
+					}
+					if rem > 0 {
+						addR := math.Min(slackR-trimR, rem)
+						trimR += addR
+					}
+					if trimL+trimR <= 1e-6 {
+						continue
+					}
+					left.Width -= trimL
+					right.X += trimR
+					right.Width -= trimR
+					clampAxis(&left.X, &left.Width)
+					clampAxis(&right.X, &right.Width)
+					changed = true
+				} else {
+					top, bottom := a, b
+					if a.Y+a.Height*0.5 > b.Y+b.Height*0.5 {
+						top, bottom = b, a
+					}
+					need := oy + bubbleOverlapGap
+					slackT := math.Max(0, top.Height-minResolvedBubbleDim)
+					slackB := math.Max(0, bottom.Height-minResolvedBubbleDim)
+					maxTrim := slackT + slackB
+					if maxTrim <= 1e-6 {
+						continue
+					}
+					trimTotal := math.Min(need, maxTrim)
+					trimT := math.Min(slackT, trimTotal*0.5)
+					trimB := math.Min(slackB, trimTotal*0.5)
+					rem := trimTotal - (trimT + trimB)
+					if rem > 0 {
+						addT := math.Min(slackT-trimT, rem)
+						trimT += addT
+						rem -= addT
+					}
+					if rem > 0 {
+						addB := math.Min(slackB-trimB, rem)
+						trimB += addB
+					}
+					if trimT+trimB <= 1e-6 {
+						continue
+					}
+					top.Height -= trimT
+					bottom.Y += trimB
+					bottom.Height -= trimB
+					clampAxis(&top.Y, &top.Height)
+					clampAxis(&bottom.Y, &bottom.Height)
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
 }
 
 // EraseBubbleText fills the detected text strokes (solid bubble) or fallback bbox (complex background) on dst.

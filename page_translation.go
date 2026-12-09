@@ -1651,6 +1651,7 @@ func mapRawBubblesToNormalized(
 		}
 		out = append(out, tb)
 	}
+	ResolveBubbleOverlaps(out)
 	return out, nil
 }
 

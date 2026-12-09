@@ -418,6 +418,52 @@ func TestAnalyzeBubbleRegionCleanWhitePreservesPureWhiteWithGrayFringe(t *testin
 	}
 }
 
+func TestResolveBubbleOverlapsHorizontalRow(t *testing.T) {
+	bubbles := []TranslatedBubble{
+		{X: 0.04, Y: 0.12, Width: 0.15, Height: 0.45, Translation: "네.. 네!"},
+		{X: 0.17, Y: 0.14, Width: 0.16, Height: 0.45, Translation: "이로하부터!"},
+		{X: 0.31, Y: 0.13, Width: 0.15, Height: 0.45, Translation: "그럼 우선"},
+		{X: 0.44, Y: 0.15, Width: 0.18, Height: 0.45, Translation: "한 명씩"},
+		// Nested duplicate inside #1 should be ignored rather than shrinking both.
+		{X: 0.175, Y: 0.15, Width: 0.15, Height: 0.43, Translation: "중복"},
+	}
+
+	ResolveBubbleOverlaps(bubbles)
+
+	for i := 0; i < 3; i++ {
+		leftEnd := bubbles[i].X + bubbles[i].Width
+		rightStart := bubbles[i+1].X
+		if leftEnd > rightStart+1e-6 {
+			t.Fatalf("bubble %d (%+v) still overlaps bubble %d (%+v)", i, bubbles[i], i+1, bubbles[i+1])
+		}
+	}
+	for i, b := range bubbles {
+		if b.Width < minResolvedBubbleDim-1e-6 || b.Height < minResolvedBubbleDim-1e-6 {
+			t.Fatalf("bubble %d shrunk below min dimension: %+v", i, b)
+		}
+	}
+	// Nested duplicate (#4) was mostly overlapped (>=85% of smaller area), so its Height stays untouched.
+	if bubbles[4].Height != 0.43 {
+		t.Fatalf("expected nested duplicate height preserved, got %f", bubbles[4].Height)
+	}
+}
+
+func TestResolveBubbleOverlapsVerticalStack(t *testing.T) {
+	bubbles := []TranslatedBubble{
+		{X: 0.20, Y: 0.10, Width: 0.30, Height: 0.22, Translation: "위"},
+		{X: 0.21, Y: 0.29, Width: 0.29, Height: 0.22, Translation: "아래"},
+	}
+
+	ResolveBubbleOverlaps(bubbles)
+
+	if bubbles[0].Y+bubbles[0].Height > bubbles[1].Y+1e-6 {
+		t.Fatalf("expected vertical overlap resolved: top=%+v bottom=%+v", bubbles[0], bubbles[1])
+	}
+	if bubbles[0].Width != 0.30 || bubbles[1].Width != 0.29 {
+		t.Fatalf("expected X widths preserved during vertical split: %+v", bubbles)
+	}
+}
+
 func renderComparisonSheet(src image.Image, results []BubbleSegmentResult) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()

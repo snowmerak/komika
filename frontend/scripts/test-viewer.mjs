@@ -1311,6 +1311,9 @@ try {
           if (el.style.padding === "2px 3px") {
             return { paddingLeft: "3px", paddingRight: "3px", paddingTop: "2px", paddingBottom: "2px" };
           }
+          if (el.style.padding === "2px 4px") {
+            return { paddingLeft: "4px", paddingRight: "4px", paddingTop: "2px", paddingBottom: "2px" };
+          }
           return { paddingLeft: "6px", paddingRight: "6px", paddingTop: "4px", paddingBottom: "4px" };
         },
       };
@@ -1369,8 +1372,8 @@ try {
           textContent: "초월적인힘을가진무언가",
           get scrollWidth() {
             const fs = parseFloat(this.style.fontSize) || 12;
-            if (this.style.overflowWrap === "anywhere") {
-              // Wrapping breaks token cleanly at width <= 36px for fs <= 12px
+            if (this.style.overflowWrap === "break-word" || this.style.overflowWrap === "anywhere") {
+              // Wrapping breaks token cleanly at width <= 34px for fs <= 12px
               return Math.ceil(fs * 2.5);
             }
             // keep-all keeps the single long token intact
@@ -1379,7 +1382,7 @@ try {
           get scrollHeight() {
             const fs = parseFloat(this.style.fontSize) || 12;
             const lh = parseFloat(this.style.lineHeight) || 1.22;
-            if (this.style.overflowWrap === "anywhere") {
+            if (this.style.overflowWrap === "break-word" || this.style.overflowWrap === "anywhere") {
               return Math.ceil(6 * fs * lh);
             }
             return Math.ceil(fs * lh);
@@ -1390,9 +1393,9 @@ try {
         assert.equal(bubbleEl.style.top, "10%");
         assert.equal(bubbleEl.style.width, "4.2%");
         assert.equal(bubbleEl.style.height, "11%");
-        assert.equal(bubbleEl.style.padding, "2px 3px");
+        assert.equal(bubbleEl.style.padding, "2px 4px");
         assert.equal(textEl.style.wordBreak, "normal");
-        assert.equal(textEl.style.overflowWrap, "anywhere");
+        assert.equal(textEl.style.overflowWrap, "break-word");
         const wrapPx = parseFloat(textEl.style.fontSize);
         assert.ok(wrapPx >= 9 && wrapPx <= 14.5, `expected readable wrapped size, got ${wrapPx}`);
       }
@@ -1446,7 +1449,7 @@ try {
           textContent: "엄청긴한글어절 두번째",
           get scrollWidth() {
             const fs = parseFloat(this.style.fontSize) || 12;
-            if (this.style.overflowWrap === "anywhere") {
+            if (this.style.overflowWrap === "break-word" || this.style.overflowWrap === "anywhere") {
               // Syllable wrap uses single-character columns so up to ~55px width fits 2 chars at 25px+
               return Math.ceil(fs * 2.1);
             }
@@ -1456,7 +1459,7 @@ try {
           get scrollHeight() {
             const fs = parseFloat(this.style.fontSize) || 12;
             const lh = parseFloat(this.style.lineHeight) || 1.22;
-            if (this.style.overflowWrap === "anywhere") {
+            if (this.style.overflowWrap === "break-word" || this.style.overflowWrap === "anywhere") {
               return Math.ceil(5 * fs * lh);
             }
             return Math.ceil(2 * fs * lh);
@@ -1464,9 +1467,44 @@ try {
         };
         translation.fitBubbleElementText(bubbleEl, textEl);
         assert.equal(textEl.style.wordBreak, "normal");
-        assert.equal(textEl.style.overflowWrap, "anywhere");
+        assert.equal(textEl.style.overflowWrap, "break-word");
         const tallWrapPx = parseFloat(textEl.style.fontSize);
         assert.ok(tallWrapPx >= 18, `expected tall narrow bubble to grow via wrap >=18px, got ${tallWrapPx}`);
+      }
+
+      // 5) Extreme fallback uses overflowWrap="anywhere" only when break-word cannot fit even at 4px.
+      {
+        const bubbleEl = createMockEl({
+          clientWidth: 24,
+          clientHeight: 80,
+          dataset: { baseX: "0.1", baseY: "0.1", baseW: "0.024", baseH: "0.08" },
+        });
+        const textEl = {
+          style: {
+            fontSize: "",
+            lineHeight: "",
+            wordBreak: "",
+            overflowWrap: "",
+          },
+          textContent: "SUPERLONGUNBROKEN...",
+          get scrollWidth() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            if (this.style.overflowWrap === "anywhere") {
+              return Math.ceil(fs * 2.5);
+            }
+            return Math.ceil(fs * 12);
+          },
+          get scrollHeight() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            const lh = parseFloat(this.style.lineHeight) || 1.2;
+            return Math.ceil(4 * fs * lh);
+          },
+        };
+        translation.fitBubbleElementText(bubbleEl, textEl);
+        assert.equal(textEl.style.wordBreak, "normal");
+        assert.equal(textEl.style.overflowWrap, "anywhere");
+        const extremePx = parseFloat(textEl.style.fontSize);
+        assert.ok(extremePx >= 4 && extremePx <= 12, `expected 4..12px in Pass 4, got ${extremePx}`);
       }
     } finally {
       if (prevWindow === undefined) {

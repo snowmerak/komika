@@ -912,6 +912,7 @@ body {
   letter-spacing: -0.02em;
   word-break: keep-all;
   overflow-wrap: break-word;
+  line-break: strict;
   white-space: pre-line;
 }
 

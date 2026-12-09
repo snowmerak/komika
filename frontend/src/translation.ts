@@ -332,7 +332,7 @@ export function fitBubbleElementText(
     bestNormalKeepAll < COMPACT_CHECK_FONT_PX ||
     boxW < COMPACT_CHECK_WIDTH_PX
   ) {
-    bubbleEl.style.padding = "2px 3px";
+    bubbleEl.style.padding = "2px 4px";
     textEl.style.lineHeight = "1.14";
     const compactPad = measurePadding(bubbleEl);
     const cInnerW = Math.max(4, boxW - compactPad.padX);
@@ -355,15 +355,15 @@ export function fitBubbleElementText(
     }
   }
 
-  // Pass 3: Compare syllable/character-level wrapping; switch only when it noticeably increases font size.
+  // Pass 3: Compare syllable-level wrapping while keeping punctuation groups (!!, ...) intact via break-word.
   const useCompactForWrap =
     keepCompact ||
     keepSize === null ||
     keepSize < COMPACT_CHECK_FONT_PX ||
     boxW < COMPACT_CHECK_WIDTH_PX;
-  bubbleEl.style.padding = useCompactForWrap ? "2px 3px" : "";
+  bubbleEl.style.padding = useCompactForWrap ? "2px 4px" : "";
   textEl.style.wordBreak = "normal";
-  textEl.style.overflowWrap = "anywhere";
+  textEl.style.overflowWrap = "break-word";
   textEl.style.lineHeight = useCompactForWrap ? "1.12" : "1.18";
   const wrapPad = measurePadding(bubbleEl);
   const wrapInnerW = Math.max(4, boxW - wrapPad.padX);
@@ -385,11 +385,22 @@ export function fitBubbleElementText(
       bestWrap >= keepSize + WRAP_GAIN_MIN_PX);
 
   if (preferWrap) {
-    textEl.style.fontSize = `${bestWrap ?? MIN_BUBBLE_FONT_PX}px`;
+    if (bestWrap !== null) {
+      textEl.style.fontSize = `${bestWrap}px`;
+      return;
+    }
+    // Pass 4: Extreme fallback only when break-word cannot fit even at 4px.
+    textEl.style.overflowWrap = "anywhere";
+    const anywhereBest = searchMaxFittingFontSize(
+      MIN_BUBBLE_FONT_PX,
+      wrapMaxPx,
+      fitsIn(wrapInnerW, wrapInnerH)
+    );
+    textEl.style.fontSize = `${anywhereBest ?? MIN_BUBBLE_FONT_PX}px`;
     return;
   }
 
-  bubbleEl.style.padding = keepCompact ? "2px 3px" : "";
+  bubbleEl.style.padding = keepCompact ? "2px 4px" : "";
   textEl.style.wordBreak = "";
   textEl.style.overflowWrap = "";
   textEl.style.lineHeight = keepCompact ? "1.14" : "";
