@@ -4,7 +4,7 @@ CBZ/ZIP、CBR/RAR、CB7/7z アーカイブ、画像/動画/音声: ホスト Web
 
 **言語:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.2:** **検出/OCR モデルと翻訳モデル**を分離しデフォルトを `gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp` に変更、リーダーツールバーの機能別グループ化、`ubuntu-24.04-arm` ネイティブ CI 化、Web サイトの Sumi Darkroom テーマ適用を行いました。詳細は [リリースノート](docs/releases/v0.5.2.md) を参照してください。
+> **v0.5.3:** `max_tokens` 上限を撤廃し、タイムアウト・応答上限を拡大して JSON 解析失敗時の自動リトライを追加したホットフィックスです。詳細は [リリースノート](docs/releases/v0.5.3.md) を参照してください。
 
 ## 機能
 

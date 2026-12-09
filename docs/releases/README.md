@@ -4,6 +4,7 @@ English release notes for Komika GitHub Releases.
 
 | Version | Notes |
 |---------|--------|
+| [v0.5.3](./v0.5.3.md) | Hotfix: remove `max_tokens` cap, increase timeout/buffer limits, automatic JSON parse retry |
 | [v0.5.2](./v0.5.2.md) | Split Detection/OCR & Translation models (`gemma4` default), grouped reader toolbar, native `ubuntu-24.04-arm` CI, Sumi Darkroom site refresh |
 | [v0.5.1](./v0.5.1.md) | Custom Sumi Darkroom UI theme replacing Merak CSS, persistent batch queue with startup auto-resume |
 | [v0.5.0](./v0.5.0.md) | 1 GiB / 100k sharded cache, multi-archive FIFO batch queue (`Shift+O`), separated Show/Auto toggles, release CI fixes |

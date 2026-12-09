@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.2:** Split **Detection/OCR** and **Translation** model configuration with `gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp` as the default, grouped reader toolbar controls by function, moved `linux/arm64` CI packaging to native `ubuntu-24.04-arm`, and aligned the web site with Sumi Darkroom UI. See the [release notes](docs/releases/v0.5.2.md).
+> **v0.5.3:** Hotfix removing the `max_tokens` cap, expanding timeout/response limits, and adding automatic retry on truncated/malformed translation JSON. See the [release notes](docs/releases/v0.5.3.md).
 
 ## Features
 

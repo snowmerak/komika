@@ -2,10 +2,10 @@ import "./theme.css";
 import "./site.css";
 
 const GH = "https://github.com/snowmerak/komika";
+const RELEASE_V053 = `${GH}/releases/tag/v0.5.3`;
 const RELEASE_V052 = `${GH}/releases/tag/v0.5.2`;
-const RELEASE_V051 = `${GH}/releases/tag/v0.5.1`;
 const RELEASES = `${GH}/releases`;
-const DOCS_V052 = `${GH}/blob/main/docs/releases/v0.5.2.md`;
+const DOCS_V053 = `${GH}/blob/main/docs/releases/v0.5.3.md`;
 
 document.querySelector("#app").innerHTML = `
 <a class="site-skip" href="#main">Skip to content</a>
@@ -38,12 +38,12 @@ document.querySelector("#app").innerHTML = `
         overlays, and playback that recovers when the host WebView cannot decode a clip.
       </p>
       <div class="mp-badge-row site-hero__badges">
-        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.2</span>
+        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.3</span>
         <span class="mp-badge mp-badge--sm mp-badge--sealed">Windows · Linux · macOS</span>
         <span class="mp-badge mp-badge--sm mp-badge--partial">amd64 · arm64</span>
       </div>
       <div class="mp-button-row">
-        <a class="mp-button mp-button--primary" href="${RELEASE_V052}">Get v0.5.2</a>
+        <a class="mp-button mp-button--primary" href="${RELEASE_V053}">Get v0.5.3</a>
         <a class="mp-button mp-button--secondary" href="${GH}">View source</a>
         <a class="mp-button mp-button--ghost" href="#features">Explore features</a>
       </div>
@@ -171,12 +171,11 @@ document.querySelector("#app").innerHTML = `
   <section class="site-section" id="release" aria-labelledby="release-title">
     <div class="mp-section-heading">
       <p class="mp-eyebrow">Release</p>
-      <h2 id="release-title">What’s new in v0.5.2</h2>
+      <h2 id="release-title">What’s new in v0.5.3</h2>
       <p class="mp-text--secondary">
-        Since
-        <a href="${RELEASE_V051}">v0.5.1</a>
-        — split OCR &amp; translation models (<code class="site-code">gemma4</code> default) and
-        functionally grouped reader controls.
+        Hotfix since
+        <a href="${RELEASE_V052}">v0.5.2</a>
+        — uncapped output tokens and automatic retry for truncated translation JSON.
       </p>
     </div>
     <div class="mp-grid mp-grid--wide mp-grid--start">
@@ -184,22 +183,19 @@ document.querySelector("#app").innerHTML = `
         <div class="mp-card__header">
           <div>
             <p class="mp-card__eyebrow">Highlights</p>
-            <h3 class="mp-card__title">Split Models · Grouped Toolbar · Native CI</h3>
+            <h3 class="mp-card__title">Hotfix · Split Models · Native CI</h3>
           </div>
         </div>
         <ul class="site-list mp-text--secondary">
-          <li>Separate Detection/OCR and text Translation model settings (2-pass when distinct)</li>
-          <li>Default model updated to <code class="site-code">gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp</code></li>
+          <li>Removed artificial <code class="site-code">max_tokens</code> limit + 5m timeout &amp; 16 MiB response cap</li>
+          <li>Automatic 1-time retry when translation JSON parsing fails or truncates</li>
+          <li>Separate Detection/OCR and Translation models (<code class="site-code">gemma4</code> default)</li>
           <li>Reader toolbar grouped into Navigation, View, Scaling/Zoom, and Translation clusters</li>
-          <li>Native <code class="site-code">ubuntu-24.04-arm</code> Linux ARM64 CI packaging</li>
-          <li>
-            Full persistent batch queue (<code class="site-code">translation-queue.json</code>) and
-            1 GiB / 100k sharded cache
-          </li>
+          <li>Persistent batch queue (<code class="site-code">translation-queue.json</code>) &amp; 1 GiB sharded cache</li>
         </ul>
         <div class="mp-card__actions mp-button-row">
-          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V052}">GitHub Release</a>
-          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V052}">Full notes</a>
+          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V053}">GitHub Release</a>
+          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V053}">Full notes</a>
         </div>
       </article>
       <aside class="mp-card mp-card--relic">

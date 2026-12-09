@@ -4,7 +4,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 
 **언어:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.2:** **OCR(bbox+원문) 모델과 번역 모델**을 분리하고 기본 모델을 `gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp`로 변경했으며, 리더 툴바 기능별 그룹화, `ubuntu-24.04-arm` 네이티브 CI 빌드 전환, 웹 랜딩 페이지 Sumi Darkroom 테마 적용을 반영했습니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.5.2.md)를 확인하세요.
+> **v0.5.3:** `max_tokens` 제한 제거, 타임아웃·응답 한도 확대 및 JSON 파싱 실패 시 자동 재시도를 추가한 핫픽스입니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.5.3.md)를 확인하세요.
 
 ## 기능
 
