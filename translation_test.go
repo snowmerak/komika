@@ -1248,6 +1248,92 @@ func TestTranslatePageTwoStageSplitModels(t *testing.T) {
 	}
 }
 
+func TestTranslatePageRetriesTruncatedJSONOnce(t *testing.T) {
+	var calls atomic.Int32
+	var sawMaxTokens atomic.Bool
+	var alwaysTruncate atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err == nil {
+			if _, ok := raw["max_tokens"]; ok {
+				sawMaxTokens.Store(true)
+			}
+		}
+		n := calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if alwaysTruncate.Load() || n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{"content": `{"bubbles":[{"bbox_2d":[100,100`},
+				}},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{
+				"message": map[string]any{
+					"content": `{"bubbles":[{"bbox_2d":[120,140,480,500],"source":"テスト","translation":"재시도 성공"}]}`,
+				},
+			}},
+		})
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	imgPath := makePaddedTestJPEG(t, "retry-truncated.jpg", 28)
+	store, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewComicServiceWithStore(store)
+	if _, err := svc.UpdateTranslationSettings(TranslationSettings{
+		Enabled:        true,
+		Endpoint:       srv.URL + "/v1",
+		Model:          "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
+		TargetLanguage: "Korean",
+		ReasoningMode:  "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.openPath(imgPath, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Attempt 1 returns truncated JSON -> automatically retries once and succeeds on attempt 2.
+	res, err := svc.TranslatePage(0, false)
+	if err != nil {
+		t.Fatalf("expected retry to recover from truncated JSON, got err=%v", err)
+	}
+	if sawMaxTokens.Load() {
+		t.Fatalf("expected outgoing request to omit max_tokens")
+	}
+	if calls.Load() != 2 || len(res.Bubbles) != 1 || res.Bubbles[0].Translation != "재시도 성공" {
+		t.Fatalf("unexpected retry outcome: calls=%d res=%+v", calls.Load(), res)
+	}
+
+	// If both attempts fail JSON parsing, return an error without caching.
+	alwaysTruncate.Store(true)
+	if err := svc.ClearTranslationCache(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.TranslatePage(0, false); err == nil {
+		t.Fatalf("expected parse error after retries exhausted")
+	}
+	if calls.Load() != 4 {
+		t.Fatalf("expected 2 attempts on failing call (total 4), got %d", calls.Load())
+	}
+	cached, err := svc.GetCachedPageTranslation(0)
+	if err != nil || cached != nil {
+		t.Fatalf("expected failed translation not to be cached, got cached=%+v err=%v", cached, err)
+	}
+}
+
 func TestLiveMacstudioTranslation(t *testing.T) {
 	if os.Getenv("KOMIKA_LIVE_VLM_TEST") != "1" {
 		t.Skip("set KOMIKA_LIVE_VLM_TEST=1 to run live macstudio VLM integration test")

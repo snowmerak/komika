@@ -24,13 +24,13 @@ import (
 )
 
 const (
-	translationTimeout          = 90 * time.Second
+	translationTimeout          = 5 * time.Minute
 	translationModelsTimeout    = 10 * time.Second
 	translationMinLongSide      = 1120
 	translationMaxLongSide      = 1600
 	translationMaxUpscaleFactor = 2.0
-	translationMaxResponseBytes = 4 << 20
-	translationMaxTokens        = 2500
+	translationMaxResponseBytes = 16 << 20
+	translationParseRetryCount  = 2
 	marginColorTolerance        = 14
 )
 
@@ -557,32 +557,50 @@ func translateStreamWithDecoder(
 		usedModel string
 	)
 	if trModel == cfg.Model {
-		rawContent, err := callTranslationVLM(ctx, client, cfg, jpegBytes)
-		if err != nil {
-			return nil, false, err
-		}
-		bubbles, err = parseVLMTranslationResponse(rawContent, img, crop, origBounds)
+		bubbles, err = runWithParseRetry(ctx, translationParseRetryCount, func() ([]TranslatedBubble, error) {
+			rawContent, callErr := callTranslationVLM(ctx, client, cfg, jpegBytes)
+			if callErr != nil {
+				return nil, callErr
+			}
+			parsed, parseErr := parseVLMTranslationResponse(rawContent, img, crop, origBounds)
+			if parseErr != nil {
+				return nil, translationParseError{err: parseErr}
+			}
+			return parsed, nil
+		})
 		if err != nil {
 			return nil, false, err
 		}
 		usedModel = cfg.Model
 	} else {
-		rawOCR, err := callDetectionOCRVLM(ctx, client, cfg, jpegBytes)
-		if err != nil {
-			return nil, false, err
-		}
-		detected, err := parseVLMDetectionResponse(rawOCR, img, crop, origBounds)
-		if err != nil {
-			return nil, false, err
+		detected, ocrErr := runWithParseRetry(ctx, translationParseRetryCount, func() ([]TranslatedBubble, error) {
+			rawOCR, callErr := callDetectionOCRVLM(ctx, client, cfg, jpegBytes)
+			if callErr != nil {
+				return nil, callErr
+			}
+			parsed, parseErr := parseVLMDetectionResponse(rawOCR, img, crop, origBounds)
+			if parseErr != nil {
+				return nil, translationParseError{err: parseErr}
+			}
+			return parsed, nil
+		})
+		if ocrErr != nil {
+			return nil, false, ocrErr
 		}
 		if len(detected) > 0 {
-			rawTr, err := callTextTranslationLLM(ctx, client, cfg, trModel, detected)
-			if err != nil {
-				return nil, false, err
-			}
-			translatedTexts, err := parseTextTranslationResponse(rawTr, len(detected))
-			if err != nil {
-				return nil, false, err
+			translatedTexts, trErr := runWithParseRetry(ctx, translationParseRetryCount, func() ([]string, error) {
+				rawTr, callErr := callTextTranslationLLM(ctx, client, cfg, trModel, detected)
+				if callErr != nil {
+					return nil, callErr
+				}
+				parsed, parseErr := parseTextTranslationResponse(rawTr, len(detected))
+				if parseErr != nil {
+					return nil, translationParseError{err: parseErr}
+				}
+				return parsed, nil
+			})
+			if trErr != nil {
+				return nil, false, trErr
 			}
 			bubbles = make([]TranslatedBubble, 0, len(detected))
 			for i, b := range detected {
@@ -896,10 +914,37 @@ type vlmMessage struct {
 type vlmChatRequest struct {
 	Model           string             `json:"model"`
 	Temperature     float64            `json:"temperature"`
-	MaxTokens       int                `json:"max_tokens"`
+	MaxTokens       int                `json:"max_tokens,omitempty"`
 	ReasoningEffort string             `json:"reasoning_effort,omitempty"`
 	ResponseFormat  *vlmResponseFormat `json:"response_format,omitempty"`
 	Messages        []vlmMessage       `json:"messages"`
+}
+
+type translationParseError struct {
+	err error
+}
+
+func (e translationParseError) Error() string { return e.err.Error() }
+func (e translationParseError) Unwrap() error { return e.err }
+
+func runWithParseRetry[T any](ctx context.Context, maxAttempts int, fn func() (T, error)) (T, error) {
+	var zero T
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		res, err := fn()
+		if err == nil {
+			return res, nil
+		}
+		var parseErr translationParseError
+		if !errors.As(err, &parseErr) || ctx.Err() != nil {
+			return zero, err
+		}
+		lastErr = err
+	}
+	return zero, lastErr
 }
 
 func bboxIntArraySchema() vlmIntArraySchema {
@@ -1086,7 +1131,6 @@ func callOpenAIChatWithFallback(
 	reqPayload := vlmChatRequest{
 		Model:           model,
 		Temperature:     0.2,
-		MaxTokens:       translationMaxTokens,
 		ReasoningEffort: reasoningEffort,
 		ResponseFormat:  responseFormat,
 		Messages:        messages,
