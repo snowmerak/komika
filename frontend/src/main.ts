@@ -94,6 +94,7 @@ interface AppState {
   translationSettings: TranslationSettings;
   translationSettingsOpen: boolean;
   translationPeekOriginal: boolean;
+  bubbleEditMode: boolean;
   translationAvailableModels: string[];
   translationModelsLoading: boolean;
   batchTranslation: BatchTranslationStatus | null;
@@ -109,7 +110,7 @@ const DEFAULT_TRANSLATION_SETTINGS: TranslationSettings = {
   enabled: false,
   autoTranslate: false,
   endpoint: "http://macstudio:1234/v1",
-  model: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
+  model: "qwen4-35b-a3b-uncensored",
   translationModel: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
   apiKey: "",
   targetLanguage: "Korean",
@@ -142,6 +143,7 @@ const state: AppState = {
   translationSettings: { ...DEFAULT_TRANSLATION_SETTINGS },
   translationSettingsOpen: false,
   translationPeekOriginal: false,
+  bubbleEditMode: false,
   translationAvailableModels: [],
   translationModelsLoading: false,
   batchTranslation: null,
@@ -738,6 +740,21 @@ function updateToolbarTranslationStatus(): void {
       retranslateBtn.textContent = allDone ? "Re-translate" : "Translate";
     }
   }
+
+  const editBtn = document.querySelector(".reader__translate-edit-toggle");
+  if (editBtn instanceof HTMLButtonElement) {
+    const editActive = showEnabled && state.bubbleEditMode;
+    editBtn.hidden = !showEnabled;
+    editBtn.classList.toggle("mp-button--primary", editActive);
+    editBtn.classList.toggle("mp-button--ghost", !editActive);
+    editBtn.setAttribute("aria-pressed", String(editActive));
+    editBtn.textContent = editActive ? "Edit ON" : "Edit";
+  }
+
+  const readerEl = document.querySelector(".reader");
+  if (readerEl instanceof HTMLElement) {
+    readerEl.classList.toggle("reader--edit-bubbles", showEnabled && state.bubbleEditMode);
+  }
 }
 
 function enqueueTranslationJob(
@@ -966,7 +983,11 @@ async function toggleTranslationEnabled(): Promise<void> {
     enabled: !state.translationSettings.enabled,
   };
   state.translationSettings = next;
+  if (!next.enabled) {
+    state.bubbleEditMode = false;
+  }
   notifyAllTranslationOverlays();
+  updateToolbarTranslationStatus();
   if (next.enabled) {
     scheduleTranslationsForCurrentView(false);
   } else if (!next.autoTranslate) {
@@ -1067,14 +1088,40 @@ function attachImageTranslationOverlay(
     const tr = pageTranslations.get(pageIndex) ?? null;
     const st = pageTranslationStatus.get(pageIndex) ?? "idle";
     const err = pageTranslationErrors.get(pageIndex) ?? "";
-    const statusKey = `${st}|${err}`;
+    const statusKey = `${st}|${err}|${state.bubbleEditMode ? "edit" : "view"}`;
     if (tr === lastTranslationRef && statusKey === lastStatusKey) {
       fitAllOverlayBubbles(overlay);
       return;
     }
     lastTranslationRef = tr;
     lastStatusKey = statusKey;
-    renderTranslationOverlay(overlay, tr, st, err);
+    renderTranslationOverlay(overlay, tr, st, err, {
+      editable: state.bubbleEditMode,
+      onBubbleChange: (bubbleIndex, nextRect) => {
+        const current = pageTranslations.get(pageIndex);
+        if (!current?.bubbles || bubbleIndex < 0 || bubbleIndex >= current.bubbles.length) return;
+        const nextBubbles = current.bubbles.map((b, idx) =>
+          idx === bubbleIndex
+            ? {
+                ...b,
+                x: nextRect.x,
+                y: nextRect.y,
+                width: nextRect.width,
+                height: nextRect.height,
+              }
+            : b
+        );
+        const updated: PageTranslation = {
+          ...current,
+          bubbles: nextBubbles,
+        };
+        pageTranslations.set(pageIndex, updated);
+        lastTranslationRef = updated;
+        void ComicService.UpdatePageTranslationBubbles(pageIndex, nextBubbles).catch((saveErr) => {
+          showToast(errMessage(saveErr));
+        });
+      },
+    });
   };
 
   let set = translationOverlayUpdaters.get(pageIndex);
@@ -1162,7 +1209,7 @@ function renderTranslationSettingsPanel(reader: HTMLElement): HTMLElement {
   modelInput.type = "text";
   modelInput.className = "mp-input";
   modelInput.value = state.translationSettings.model;
-  modelInput.placeholder = "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp";
+  modelInput.placeholder = "qwen4-35b-a3b-uncensored";
   const modelListId = "komika-translation-models";
   modelInput.setAttribute("list", modelListId);
   const datalist = document.createElement("datalist");
@@ -4330,6 +4377,20 @@ function renderReader(): HTMLElement {
   );
   retranslateBtn.hidden = !state.translationSettings.enabled;
 
+  const editBubblesBtn = makeButton(
+    state.bubbleEditMode ? "Edit ON" : "Edit",
+    `${state.bubbleEditMode ? "mp-button--primary" : "mp-button--ghost"} mp-button--sm reader__translate-edit-toggle`,
+    () => {
+      state.bubbleEditMode = !state.bubbleEditMode;
+      notifyAllTranslationOverlays();
+      updateToolbarTranslationStatus();
+    },
+    { aria: "Toggle bubble position and size adjustment mode" }
+  );
+  editBubblesBtn.hidden = !state.translationSettings.enabled;
+  editBubblesBtn.setAttribute("aria-pressed", String(state.bubbleEditMode));
+  editBubblesBtn.title = "Drag translated bubbles to move or resize from the corner handle";
+
   const translateSettingsBtn = makeButton(
     "",
     "mp-button--ghost mp-button--icon",
@@ -4349,7 +4410,7 @@ function renderReader(): HTMLElement {
   const translationStatus = document.createElement("span");
   translationStatus.className = "reader__translation-status";
 
-  translationGroup.append(translateBtn, autoTranslateBtn, retranslateBtn, translateSettingsBtn, translationStatus);
+  translationGroup.append(translateBtn, autoTranslateBtn, retranslateBtn, editBubblesBtn, translateSettingsBtn, translationStatus);
 
   controls.append(navGroup, viewGroup, zoomGroup, translationGroup);
   toolbar.append(back, title, controls);
@@ -4407,6 +4468,9 @@ function renderReader(): HTMLElement {
 
   if (state.translationPeekOriginal) {
     view.classList.add("reader--peek-original");
+  }
+  if (state.translationSettings.enabled && state.bubbleEditMode) {
+    view.classList.add("reader--edit-bubbles");
   }
   syncTranslationPanelInReader(view);
   updateToolbarTranslationStatus();
@@ -5189,6 +5253,7 @@ async function enterComic(comic: Comic): Promise<void> {
   state.webtoonPageRatios = new Map();
   state.translationSettingsOpen = false;
   state.translationPeekOriginal = false;
+  state.bubbleEditMode = false;
   resetManualTransform();
   lastPersistedProgress = comic.currentPage;
   pendingProgressIndex = null;
@@ -5206,6 +5271,7 @@ async function handleBackToLibrary(): Promise<void> {
   state.comic = null;
   state.translationSettingsOpen = false;
   state.translationPeekOriginal = false;
+  state.bubbleEditMode = false;
   clearPageCache();
   renderGeneration += 1;
   await refreshLibrary();

@@ -46,6 +46,11 @@ type TranslatedBubble struct {
 	Translation     string  `json:"translation"`
 	BackgroundColor string  `json:"backgroundColor,omitempty"`
 	TextColor       string  `json:"textColor,omitempty"`
+	MaskX           float64 `json:"maskX,omitempty"`
+	MaskY           float64 `json:"maskY,omitempty"`
+	MaskWidth       float64 `json:"maskWidth,omitempty"`
+	MaskHeight      float64 `json:"maskHeight,omitempty"`
+	MaskDataURL     string  `json:"maskDataUrl,omitempty"`
 }
 
 // PageTranslation holds all detected and translated dialogue boxes for one page.
@@ -456,6 +461,102 @@ func (s *ComicService) TranslatePage(index int, force bool) (*PageTranslation, e
 		}
 		return clonePageTranslation(result), nil
 	}
+}
+
+// UpdatePageTranslationBubbles persists user-adjusted bubble positions/sizes in memory and disk cache.
+func (s *ComicService) UpdatePageTranslationBubbles(index int, bubbles []TranslatedBubble) (*PageTranslation, error) {
+	store, err := s.ensureTranslationStore()
+	if err != nil {
+		return nil, err
+	}
+
+	slot, err := s.acquireSourceLease()
+	if err != nil {
+		return nil, err
+	}
+	defer s.releaseSourceLease(slot)
+
+	if index < 0 || index >= slot.source.PageCount() {
+		return nil, errPageOutOfRange
+	}
+	desc := slot.source.PageDescriptor(index)
+	mime := strings.ToLower(strings.TrimSpace(desc.Mime))
+	if !strings.HasPrefix(mime, "image/") || mime == "image/gif" {
+		return nil, errTranslationUnsupported
+	}
+
+	cfg := store.Get()
+	cfgKey := translationConfigKey(cfg)
+	key := translationCacheKey{
+		generation: slot.generation,
+		pageIndex:  index,
+		configKey:  cfgKey,
+	}
+
+	sanitized := make([]TranslatedBubble, 0, len(bubbles))
+	for _, b := range bubbles {
+		w := b.Width
+		h := b.Height
+		if math.IsNaN(w) || math.IsInf(w, 0) {
+			w = 0.025
+		}
+		if math.IsNaN(h) || math.IsInf(h, 0) {
+			h = 0.025
+		}
+		w = math.Max(0.025, math.Min(1.0, w))
+		h = math.Max(0.025, math.Min(1.0, h))
+		x := b.X
+		y := b.Y
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			x = 0
+		}
+		if math.IsNaN(y) || math.IsInf(y, 0) {
+			y = 0
+		}
+		x = clamp01(math.Min(1.0-w, x))
+		y = clamp01(math.Min(1.0-h, y))
+
+		nb := b
+		nb.X = x
+		nb.Y = y
+		nb.Width = w
+		nb.Height = h
+		sanitized = append(sanitized, nb)
+	}
+
+	defaultModel := cfg.Model
+	if trModel := strings.TrimSpace(cfg.TranslationModel); trModel != "" && trModel != cfg.Model {
+		defaultModel = cfg.Model + " -> " + trModel
+	}
+
+	s.mu.Lock()
+	if s.active == nil || s.active.generation != slot.generation {
+		s.mu.Unlock()
+		return nil, errNoActiveComic
+	}
+	modelName := defaultModel
+	if existing := s.translationCache[key]; existing != nil && existing.Model != "" {
+		modelName = existing.Model
+	}
+	updated := &PageTranslation{
+		PageIndex: index,
+		Model:     modelName,
+		Bubbles:   sanitized,
+	}
+	s.translationCache[key] = clonePageTranslation(updated)
+	diskCache := s.translationDiskCache
+	s.mu.Unlock()
+
+	if diskCache != nil {
+		if ps, streamErr := slot.source.StreamPage(index); streamErr == nil {
+			if imgHash, hashErr := hashPageStream(ps); hashErr == nil && imgHash != "" {
+				diskKey := translationDiskKey(imgHash, cfgKey)
+				_ = diskCache.Put(diskKey, updated)
+			}
+		}
+	}
+
+	return clonePageTranslation(updated), nil
 }
 
 func (s *ComicService) executePageTranslation(
@@ -1317,7 +1418,39 @@ func mapRawBubblesToNormalized(
 		return nil, errors.New("invalid image dimensions for translation mapping")
 	}
 
-	out := make([]TranslatedBubble, 0, len(items))
+	type rawCandidate struct {
+		source      string
+		translation string
+		xyxyRect    image.Rectangle
+		yxyxRect    image.Rectangle
+	}
+
+	makePixelRect := func(x1, y1, x2, y2 float64) image.Rectangle {
+		if x1 > x2 {
+			x1, x2 = x2, x1
+		}
+		if y1 > y2 {
+			y1, y2 = y2, y1
+		}
+		px1 := int(math.Floor(float64(crop.Min.X) + (x1/1000.0)*cropW))
+		py1 := int(math.Floor(float64(crop.Min.Y) + (y1/1000.0)*cropH))
+		px2 := int(math.Ceil(float64(crop.Min.X) + (x2/1000.0)*cropW))
+		py2 := int(math.Ceil(float64(crop.Min.Y) + (y2/1000.0)*cropH))
+		return image.Rect(px1, py1, px2, py2).Intersect(origBounds)
+	}
+
+	rectToNormalized := func(r image.Rectangle) (float64, float64, float64, float64) {
+		nx1 := clamp01(float64(r.Min.X-origBounds.Min.X) / origW)
+		ny1 := clamp01(float64(r.Min.Y-origBounds.Min.Y) / origH)
+		nx2 := clamp01(float64(r.Max.X-origBounds.Min.X) / origW)
+		ny2 := clamp01(float64(r.Max.Y-origBounds.Min.Y) / origH)
+		return nx1, ny1, nx2 - nx1, ny2 - ny1
+	}
+
+	candidates := make([]rawCandidate, 0, len(items))
+	xyxyRects := make([]image.Rectangle, 0, len(items))
+	yxyxRects := make([]image.Rectangle, 0, len(items))
+
 	for _, it := range items {
 		coords := it.BBox2D
 		if len(coords) != 4 {
@@ -1342,49 +1475,85 @@ func mapRawBubblesToNormalized(
 			continue
 		}
 
-		x1, y1, x2, y2 := coords[0], coords[1], coords[2], coords[3]
-		if x1 > x2 {
-			x1, x2 = x2, x1
+		a0, a1, a2, a3 := coords[0], coords[1], coords[2], coords[3]
+		rXYXY := makePixelRect(a0, a1, a2, a3)
+		_, _, nw, nh := rectToNormalized(rXYXY)
+		if nw < 0.005 || nh < 0.005 {
+			// Check whether yxyx would pass minimum size too before dropping.
+			rYXYX := makePixelRect(a1, a0, a3, a2)
+			_, _, yw, yh := rectToNormalized(rYXYX)
+			if yw < 0.005 || yh < 0.005 {
+				continue
+			}
 		}
-		if y1 > y2 {
-			y1, y2 = y2, y1
+		rYXYX := makePixelRect(a1, a0, a3, a2)
+		candidates = append(candidates, rawCandidate{
+			source:      source,
+			translation: translation,
+			xyxyRect:    rXYXY,
+			yxyxRect:    rYXYX,
+		})
+		xyxyRects = append(xyxyRects, rXYXY)
+		yxyxRects = append(yxyxRects, rYXYX)
+	}
+
+	var (
+		useYXYX  bool
+		segments []BubbleSegmentResult
+	)
+	if origImg != nil && len(candidates) > 0 {
+		useYXYX, _, _, segments = SelectBestBBoxOrder(origImg, xyxyRects, yxyxRects)
+	}
+
+	out := make([]TranslatedBubble, 0, len(candidates))
+	for i, cand := range candidates {
+		chosenRect := cand.xyxyRect
+		if useYXYX {
+			chosenRect = cand.yxyxRect
 		}
-
-		// Map 0..1000 cropped coordinates back to original image pixel space and [0..1] normalized coordinates.
-		px1 := float64(crop.Min.X) + (x1/1000.0)*cropW
-		py1 := float64(crop.Min.Y) + (y1/1000.0)*cropH
-		px2 := float64(crop.Min.X) + (x2/1000.0)*cropW
-		py2 := float64(crop.Min.Y) + (y2/1000.0)*cropH
-
-		nx1 := clamp01((px1 - float64(origBounds.Min.X)) / origW)
-		ny1 := clamp01((py1 - float64(origBounds.Min.Y)) / origH)
-		nx2 := clamp01((px2 - float64(origBounds.Min.X)) / origW)
-		ny2 := clamp01((py2 - float64(origBounds.Min.Y)) / origH)
-
-		nw := nx2 - nx1
-		nh := ny2 - ny1
+		nx, ny, nw, nh := rectToNormalized(chosenRect)
 		if nw < 0.005 || nh < 0.005 {
 			continue
 		}
 
-		sampleRect := image.Rect(
-			int(math.Floor(px1)),
-			int(math.Floor(py1)),
-			int(math.Ceil(px2)),
-			int(math.Ceil(py2)),
-		)
-		bgHex, fgHex := sampleBubbleColors(origImg, sampleRect)
+		tb := TranslatedBubble{
+			X:           nx,
+			Y:           ny,
+			Width:       nw,
+			Height:      nh,
+			Source:      cand.source,
+			Translation: cand.translation,
+		}
 
-		out = append(out, TranslatedBubble{
-			X:               nx1,
-			Y:               ny1,
-			Width:           nw,
-			Height:          nh,
-			Source:          source,
-			Translation:     translation,
-			BackgroundColor: bgHex,
-			TextColor:       fgHex,
-		})
+		if origImg != nil && i < len(segments) && segments[i].Kind == BubbleKindSolid {
+			seg := segments[i]
+			if maskURL := EncodeTextMaskPNGDataURL(seg); maskURL != "" {
+				ix, iy, iw, ih := rectToNormalized(seg.InscribedRect)
+				if iw >= 0.005 && ih >= 0.005 {
+					tb.X = ix
+					tb.Y = iy
+					tb.Width = iw
+					tb.Height = ih
+				}
+				mx, my, mw, mh := rectToNormalized(seg.ROI)
+				tb.MaskX = mx
+				tb.MaskY = my
+				tb.MaskWidth = mw
+				tb.MaskHeight = mh
+				tb.MaskDataURL = maskURL
+				tb.BackgroundColor = seg.BgHex
+				tb.TextColor = seg.FgHex
+				out = append(out, tb)
+				continue
+			}
+		}
+
+		if origImg != nil {
+			tb.BackgroundColor, tb.TextColor = sampleBubbleColors(origImg, chosenRect)
+		} else {
+			tb.BackgroundColor, tb.TextColor = "#ffffff", "#111111"
+		}
+		out = append(out, tb)
 	}
 	return out, nil
 }

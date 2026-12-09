@@ -267,6 +267,13 @@ export function UpdateLibrarySettings(settings: $models.LibrarySettings): $Cance
 }
 
 /**
+ * UpdatePageTranslationBubbles persists user-adjusted bubble positions/sizes in memory and disk cache.
+ */
+export function UpdatePageTranslationBubbles(index: number, bubbles: $models.TranslatedBubble[] | null): $CancellablePromise<$models.PageTranslation | null> {
+    return $Call.ByID(3565250376, index, bubbles);
+}
+
+/**
  * UpdateTranslationSettings validates and persists translation settings, invalidating cache on model/prompt config changes.
  */
 export function UpdateTranslationSettings(settings: $models.TranslationSettings): $CancellablePromise<$models.TranslationSettings | null> {

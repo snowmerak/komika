@@ -7,6 +7,11 @@ export interface BubbleTranslation {
   translation: string;
   backgroundColor?: string;
   textColor?: string;
+  maskX?: number;
+  maskY?: number;
+  maskWidth?: number;
+  maskHeight?: number;
+  maskDataUrl?: string;
 }
 
 export interface PageTranslationResult {
@@ -376,11 +381,33 @@ export function fitAllOverlayBubbles(overlay: HTMLElement): void {
   }
 }
 
+export function clampAdjustedBubbleRect(
+  rect: NormalizedRect,
+  minSize = 0.025
+): NormalizedRect {
+  const minDim = Number.isFinite(minSize) && minSize > 0 ? Math.min(1, minSize) : 0.025;
+  const rawW = Number.isFinite(rect.width) ? rect.width : minDim;
+  const rawH = Number.isFinite(rect.height) ? rect.height : minDim;
+  const width = Math.max(minDim, Math.min(1, rawW));
+  const height = Math.max(minDim, Math.min(1, rawH));
+  const rawX = Number.isFinite(rect.x) ? rect.x : 0;
+  const rawY = Number.isFinite(rect.y) ? rect.y : 0;
+  const x = Math.max(0, Math.min(1 - width, rawX));
+  const y = Math.max(0, Math.min(1 - height, rawY));
+  return { x, y, width, height };
+}
+
+export interface TranslationOverlayOptions {
+  editable?: boolean;
+  onBubbleChange?: (bubbleIndex: number, nextRect: NormalizedRect) => void;
+}
+
 export function renderTranslationOverlay(
   overlay: HTMLElement,
   translation: PageTranslationResult | null,
   status: TranslationStatus,
-  errorMsg?: string
+  errorMsg?: string,
+  opts?: TranslationOverlayOptions
 ): void {
   overlay.replaceChildren();
 
@@ -408,8 +435,12 @@ export function renderTranslationOverlay(
     return;
   }
 
+  const editable = opts?.editable === true;
+  const onBubbleChange = opts?.onBubbleChange;
   const bubbles = translation?.bubbles ?? [];
-  for (const bubble of bubbles) {
+
+  for (let bubbleIndex = 0; bubbleIndex < bubbles.length; bubbleIndex++) {
+    const bubble = bubbles[bubbleIndex]!;
     const rect = normalizeBubbleRect(bubble);
     if (!rect) continue;
     const text = normalizeBubbleTranslationText(bubble.translation ?? "");
@@ -418,16 +449,54 @@ export function renderTranslationOverlay(
     const bg = sanitizeColor(bubble.backgroundColor, "#ffffff");
     const fg = sanitizeColor(bubble.textColor, "#111111");
 
+    let hasMask = false;
+    if (
+      typeof bubble.maskDataUrl === "string" &&
+      bubble.maskDataUrl.startsWith("data:image/png;base64,") &&
+      typeof bubble.maskX === "number" &&
+      typeof bubble.maskY === "number" &&
+      typeof bubble.maskWidth === "number" &&
+      typeof bubble.maskHeight === "number"
+    ) {
+      const maskRect = normalizeBubbleRect({
+        x: bubble.maskX,
+        y: bubble.maskY,
+        width: bubble.maskWidth,
+        height: bubble.maskHeight,
+      });
+      if (maskRect) {
+        const maskImg = document.createElement("img");
+        maskImg.className = "reader__translation-mask";
+        maskImg.src = bubble.maskDataUrl;
+        maskImg.alt = "";
+        maskImg.draggable = false;
+        maskImg.setAttribute("aria-hidden", "true");
+        maskImg.style.left = `${maskRect.x * 100}%`;
+        maskImg.style.top = `${maskRect.y * 100}%`;
+        maskImg.style.width = `${maskRect.width * 100}%`;
+        maskImg.style.height = `${maskRect.height * 100}%`;
+        overlay.append(maskImg);
+        hasMask = true;
+      }
+    }
+
     const box = document.createElement("div");
-    box.className = "reader__translation-bubble";
+    box.className = hasMask
+      ? "reader__translation-bubble reader__translation-bubble--masked"
+      : "reader__translation-bubble";
+    if (editable) {
+      box.classList.add("reader__translation-bubble--editable");
+    }
     box.dataset.baseX = String(rect.x);
     box.dataset.baseY = String(rect.y);
     box.dataset.baseW = String(rect.width);
     box.dataset.baseH = String(rect.height);
     applyBubbleRectStyle(box, rect);
-    box.style.backgroundColor = bg;
+    if (!hasMask) {
+      box.style.backgroundColor = bg;
+      box.style.boxShadow = `0 0 4px 2px ${bg}`;
+    }
     box.style.color = fg;
-    box.style.boxShadow = `0 0 4px 2px ${bg}`;
     if (bubble.source) {
       box.dataset.source = bubble.source;
       box.title = bubble.source;
@@ -437,6 +506,122 @@ export function renderTranslationOverlay(
     span.className = "reader__translation-text";
     span.textContent = text;
     box.append(span);
+
+    if (editable) {
+      const handle = document.createElement("span");
+      handle.className = "reader__translation-resize-handle";
+      handle.setAttribute("aria-hidden", "true");
+      box.append(handle);
+
+      const getCurrentRect = (): NormalizedRect =>
+        readBaseBubbleRect(box) ?? { ...rect };
+
+      const commitRect = (nextRect: NormalizedRect): void => {
+        box.dataset.baseX = String(nextRect.x);
+        box.dataset.baseY = String(nextRect.y);
+        box.dataset.baseW = String(nextRect.width);
+        box.dataset.baseH = String(nextRect.height);
+        applyBubbleRectStyle(box, nextRect);
+      };
+
+      let activeMode: "move" | "resize" | null = null;
+      let activePointerId: number | null = null;
+      let startClientX = 0;
+      let startClientY = 0;
+      let startRect: NormalizedRect = { ...rect };
+      let latestRect: NormalizedRect = { ...rect };
+      let didMutate = false;
+
+      const startDrag = (mode: "move" | "resize", e: PointerEvent, targetEl: HTMLElement): void => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        activeMode = mode;
+        activePointerId = e.pointerId;
+        startClientX = e.clientX;
+        startClientY = e.clientY;
+        startRect = getCurrentRect();
+        latestRect = { ...startRect };
+        didMutate = false;
+        box.classList.add("reader__translation-bubble--dragging");
+        try {
+          targetEl.setPointerCapture(e.pointerId);
+        } catch {
+          // Synthetic test environments may omit setPointerCapture.
+        }
+      };
+
+      const onDragMove = (e: PointerEvent): void => {
+        if (!activeMode || e.pointerId !== activePointerId) return;
+        const ovW = overlay.clientWidth;
+        const ovH = overlay.clientHeight;
+        if (ovW <= 0 || ovH <= 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const dx = (e.clientX - startClientX) / ovW;
+        const dy = (e.clientY - startClientY) / ovH;
+        if (Math.abs(e.clientX - startClientX) >= 1 || Math.abs(e.clientY - startClientY) >= 1) {
+          didMutate = true;
+        }
+        if (activeMode === "move") {
+          latestRect = clampAdjustedBubbleRect({
+            x: startRect.x + dx,
+            y: startRect.y + dy,
+            width: startRect.width,
+            height: startRect.height,
+          });
+          commitRect(latestRect);
+        } else {
+          const maxW = 1 - startRect.x;
+          const maxH = 1 - startRect.y;
+          latestRect = clampAdjustedBubbleRect({
+            x: startRect.x,
+            y: startRect.y,
+            width: Math.min(maxW, Math.max(0.025, startRect.width + dx)),
+            height: Math.min(maxH, Math.max(0.025, startRect.height + dy)),
+          });
+          commitRect(latestRect);
+          fitBubbleElementText(box, span);
+        }
+      };
+
+      const endDrag = (e: PointerEvent): void => {
+        if (!activeMode || e.pointerId !== activePointerId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const changed = didMutate;
+        activeMode = null;
+        activePointerId = null;
+        box.classList.remove("reader__translation-bubble--dragging");
+        if (changed && onBubbleChange) {
+          onBubbleChange(bubbleIndex, latestRect);
+        }
+      };
+
+      box.addEventListener("pointerdown", (e) => {
+        if (e.target === handle) return;
+        startDrag("move", e, box);
+      });
+      box.addEventListener("pointermove", onDragMove);
+      box.addEventListener("pointerup", endDrag);
+      box.addEventListener("pointercancel", endDrag);
+      box.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      handle.addEventListener("pointerdown", (e) => {
+        startDrag("resize", e, handle);
+      });
+      handle.addEventListener("pointermove", onDragMove);
+      handle.addEventListener("pointerup", endDrag);
+      handle.addEventListener("pointercancel", endDrag);
+      handle.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    }
+
     overlay.append(box);
   }
 

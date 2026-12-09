@@ -1437,6 +1437,29 @@ try {
     }
   }
 
+  // clampAdjustedBubbleRect clamps size >= minSize and keeps box inside [0..1] bounds
+  {
+    const clampedMove = translation.clampAdjustedBubbleRect({
+      x: 0.92,
+      y: -0.05,
+      width: 0.2,
+      height: 0.15,
+    });
+    assert.ok(Math.abs(clampedMove.x - 0.8) < 1e-6);
+    assert.equal(clampedMove.y, 0);
+    assert.equal(clampedMove.width, 0.2);
+    assert.equal(clampedMove.height, 0.15);
+
+    const clampedTiny = translation.clampAdjustedBubbleRect({
+      x: 0.5,
+      y: 0.5,
+      width: 0.005,
+      height: 0.01,
+    });
+    assert.equal(clampedTiny.width, 0.025);
+    assert.equal(clampedTiny.height, 0.025);
+  }
+
 
   console.log("test-viewer: ok");
 } finally {

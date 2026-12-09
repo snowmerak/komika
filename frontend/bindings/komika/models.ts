@@ -177,6 +177,11 @@ export interface TranslatedBubble {
     "translation": string;
     "backgroundColor"?: string;
     "textColor"?: string;
+    "maskX"?: number;
+    "maskY"?: number;
+    "maskWidth"?: number;
+    "maskHeight"?: number;
+    "maskDataUrl"?: string;
 }
 
 /**

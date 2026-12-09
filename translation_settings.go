@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultTranslationEndpoint       = "http://macstudio:1234/v1"
+	defaultDetectionModel            = "qwen4-35b-a3b-uncensored"
 	defaultTranslationModel          = "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp"
 	defaultTranslationTargetLanguage = "Korean"
 	defaultTranslationReasoningMode  = "none"
@@ -59,7 +60,7 @@ func defaultTranslationSettings() TranslationSettings {
 		Enabled:          false,
 		AutoTranslate:    false,
 		Endpoint:         defaultTranslationEndpoint,
-		Model:            defaultTranslationModel,
+		Model:            defaultDetectionModel,
 		TranslationModel: defaultTranslationModel,
 		APIKey:           "",
 		TargetLanguage:   defaultTranslationTargetLanguage,
@@ -155,7 +156,7 @@ func normalizeTranslationSettings(in TranslationSettings) (TranslationSettings, 
 	}
 	model := strings.TrimSpace(in.Model)
 	if model == "" {
-		model = defaultTranslationModel
+		model = defaultDetectionModel
 	}
 	translationModel := strings.TrimSpace(in.TranslationModel)
 	if translationModel == "" {

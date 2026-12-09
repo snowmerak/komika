@@ -60,10 +60,11 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 	if got.Enabled || got.AutoTranslate {
 		t.Fatalf("expected translation Show and Auto disabled by default: %+v", got)
 	}
-	expectedDefaultModel := "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp"
+	expectedDefaultDetectionModel := "qwen4-35b-a3b-uncensored"
+	expectedDefaultTranslationModel := "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp"
 	if got.Endpoint != defaultTranslationEndpoint ||
-		got.Model != expectedDefaultModel ||
-		got.TranslationModel != expectedDefaultModel ||
+		got.Model != expectedDefaultDetectionModel ||
+		got.TranslationModel != expectedDefaultTranslationModel ||
 		got.ReasoningMode != "none" ||
 		got.PrefetchAhead != defaultTranslationPrefetchAhead {
 		t.Fatalf("unexpected defaults: %+v", got)
@@ -1378,5 +1379,137 @@ func TestLiveMacstudioTranslation(t *testing.T) {
 			t.Logf("  [%d] (%.3f,%.3f %.3fx%.3f) bg=%s fg=%s src=%q -> %q",
 				i, b.X, b.Y, b.Width, b.Height, b.BackgroundColor, b.TextColor, b.Source, b.Translation)
 		}
+	}
+}
+
+func TestMapRawBubblesMaskAndYXYXCorrection(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 400, 400))
+	for y := 0; y < 400; y++ {
+		for x := 0; x < 400; x++ {
+			v := uint8(95)
+			if (x/3+y/3)%2 == 0 {
+				v = 145
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	// White oval bubble centered at (280, 90) so yxyx [50, 220, 130, 340] -> 0..1000 matches (220..340, 50..130).
+	cx, cy, rx, ry := 280.0, 90.0, 58.0, 46.0
+	for y := 35; y < 145; y++ {
+		for x := 215; x < 345; x++ {
+			dx := (float64(x) - cx) / rx
+			dy := (float64(y) - cy) / ry
+			d := dx*dx + dy*dy
+			if d <= 0.88 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			} else if d <= 1.04 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 15, G: 15, B: 15, A: 255})
+			}
+		}
+	}
+	for _, x := range []int{262, 294} {
+		for y := 65; y < 115; y++ {
+			for xx := x; xx < x+10; xx++ {
+				img.SetNRGBA(xx, y, color.NRGBA{R: 18, G: 18, B: 18, A: 255})
+			}
+		}
+	}
+
+	bounds := img.Bounds()
+	// Feed coordinates in swapped [y1, x1, y2, x2] order (normalized 0..1000).
+	raw := []rawVLMBubble{{
+		BBox2D:      []float64{125, 550, 325, 850}, // y=50..130, x=220..340
+		Source:      "セリフ",
+		Translation: "대사",
+	}}
+	out, err := mapRawBubblesToNormalized(raw, img, bounds, bounds, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 {
+		t.Fatalf("expected 1 mapped bubble, got %d", len(out))
+	}
+	b := out[0]
+	if !strings.HasPrefix(b.MaskDataURL, "data:image/png;base64,") {
+		t.Fatalf("expected generated PNG mask data URL, got %q", b.MaskDataURL)
+	}
+	if b.MaskWidth <= 0 || b.MaskHeight <= 0 {
+		t.Fatalf("expected valid mask rect, got (%f,%f %fx%f)", b.MaskX, b.MaskY, b.MaskWidth, b.MaskHeight)
+	}
+	if b.X < 0.55 || b.Y > 0.25 {
+		t.Fatalf("expected yxyx correction to place bubble top-right, got x=%.3f y=%.3f", b.X, b.Y)
+	}
+	if b.TextColor != "#111111" {
+		t.Fatalf("expected dark text color, got %s", b.TextColor)
+	}
+}
+
+func TestUpdatePageTranslationBubblesPersistsToDiskCache(t *testing.T) {
+	imgPath := makePaddedTestJPEG(t, "edit_bubble.jpg", 40)
+	dir := t.TempDir()
+	store, err := NewLibraryStoreAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chat/completions" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"bubbles\":[{\"bbox_2d\":[200,200,450,450],\"source\":\"テスト\",\"translation\":\"테스트\"}]}"}}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	svc := NewComicServiceWithStore(store)
+	if _, err := svc.UpdateTranslationSettings(TranslationSettings{
+		Enabled:          true,
+		Endpoint:         srv.URL + "/v1",
+		Model:            "m-ocr",
+		TranslationModel: "m-ocr",
+		TargetLanguage:   "Korean",
+		ReasoningMode:    "none",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.openPath(imgPath, false); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := svc.TranslatePage(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initial.Bubbles) != 1 {
+		t.Fatalf("expected 1 bubble, got %d", len(initial.Bubbles))
+	}
+
+	edited := initial.Bubbles[0]
+	edited.X = 0.92
+	edited.Y = 0.88
+	edited.Width = 0.20
+	edited.Height = 0.25
+	edited.MaskDataURL = "data:image/png;base64,AAAA"
+
+	updated, err := svc.UpdatePageTranslationBubbles(0, []TranslatedBubble{edited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Clamped so X + Width <= 1 and Y + Height <= 1 while preserving mask fields.
+	ub := updated.Bubbles[0]
+	if ub.X > 0.800001 || ub.Y > 0.750001 || ub.MaskDataURL != "data:image/png;base64,AAAA" {
+		t.Fatalf("unexpected updated bubble: %+v", ub)
+	}
+
+	// Clear memory cache and confirm disk cache serves the edited coordinates on reload.
+	svc.mu.Lock()
+	svc.translationCache = make(map[translationCacheKey]*PageTranslation)
+	svc.mu.Unlock()
+
+	reloaded, err := svc.GetCachedPageTranslation(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded == nil || len(reloaded.Bubbles) != 1 || reloaded.Bubbles[0].X != ub.X || reloaded.Bubbles[0].Y != ub.Y {
+		t.Fatalf("expected persisted bubble coordinates from disk cache, got %+v", reloaded)
 	}
 }
