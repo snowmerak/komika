@@ -4,7 +4,7 @@ CBZ/ZIP, CBR/RAR, CB7/7z 아카이브, 이미지/동영상/오디오: 호스트 
 
 **언어:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.3:** `max_tokens` 제한 제거, 타임아웃·응답 한도 확대 및 JSON 파싱 실패 시 자동 재시도를 추가한 핫픽스입니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.5.3.md)를 확인하세요.
+> **v0.5.4:** 픽셀 기반 말풍선 글자 마스킹, `Edit` 번역 박스 위치·크기 조절, 손실 WebP studio-range 순백(`#ffffff`) 보정, 인접 말풍선 겹침 해소, 반투명 말풍선 배경 및 `qwen4` OCR 기본값을 반영했습니다. 자세한 내용은 [릴리즈 노트](docs/releases/v0.5.4.md)를 확인하세요.
 
 ## 기능
 

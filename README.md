@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.3:** Hotfix removing the `max_tokens` cap, expanding timeout/response limits, and adding automatic retry on truncated/malformed translation JSON. See the [release notes](docs/releases/v0.5.3.md).
+> **v0.5.4:** Pixel-level speech-bubble glyph masking, interactive `Edit` bubble move/resize, studio-range WebP `#ffffff` color fix, adjacent-bubble overlap resolution, semi-transparent bubble backgrounds, and `qwen4` OCR default. See the [release notes](docs/releases/v0.5.4.md).
 
 ## Features
 
