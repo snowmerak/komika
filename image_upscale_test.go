@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"image"
+	"image/color"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -118,5 +119,53 @@ func TestUpscaleDecodeCacheInvalidatesOnSourceSwitch(t *testing.T) {
 	defer svc.mu.Unlock()
 	if len(svc.upscaleDecoded) != 0 || svc.upscaleDecodedBytes != 0 {
 		t.Fatalf("cache survived source switch: entries=%d bytes=%d", len(svc.upscaleDecoded), svc.upscaleDecodedBytes)
+	}
+}
+
+func TestNormalizeWebPYCbCrStudioRange(t *testing.T) {
+	ycbcr := image.NewYCbCr(image.Rect(0, 0, 4, 4), image.YCbCrSubsampleRatio420)
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			yi := ycbcr.YOffset(x, y)
+			ci := ycbcr.COffset(x, y)
+			if x < 2 {
+				// Studio white (Y=235, Cb=128, Cr=128)
+				ycbcr.Y[yi] = 235
+			} else {
+				// Studio black (Y=16, Cb=128, Cr=128)
+				ycbcr.Y[yi] = 16
+			}
+			ycbcr.Cb[ci] = 128
+			ycbcr.Cr[ci] = 128
+		}
+	}
+
+	norm := normalizeWebPYCbCr(ycbcr)
+	whitePx := color.NRGBAModel.Convert(norm.At(0, 0)).(color.NRGBA)
+	if whitePx != (color.NRGBA{R: 255, G: 255, B: 255, A: 255}) {
+		t.Fatalf("expected studio white Y=235 -> #ffffff, got %+v", whitePx)
+	}
+	blackPx := color.NRGBAModel.Convert(norm.At(2, 0)).(color.NRGBA)
+	if blackPx != (color.NRGBA{R: 0, G: 0, B: 0, A: 255}) {
+		t.Fatalf("expected studio black Y=16 -> #000000, got %+v", blackPx)
+	}
+
+	nycbcra := &image.NYCbCrA{
+		YCbCr:   *ycbcr,
+		A:       make([]uint8, len(ycbcr.Y)),
+		AStride: ycbcr.YStride,
+	}
+	for i := range nycbcra.A {
+		nycbcra.A[i] = 128
+	}
+	normAlpha := normalizeWebPYCbCr(nycbcra)
+	alphaPx := color.NRGBAModel.Convert(normAlpha.At(0, 0)).(color.NRGBA)
+	if alphaPx != (color.NRGBA{R: 255, G: 255, B: 255, A: 128}) {
+		t.Fatalf("expected studio white with preserved alpha=128, got %+v", alphaPx)
+	}
+
+	rgba := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	if normalizeWebPYCbCr(rgba) != rgba {
+		t.Fatalf("expected non-YCbCr image to be returned unchanged")
 	}
 }

@@ -140,6 +140,11 @@ func AnalyzeBubbleRegionWithPeers(img image.Image, rawRect image.Rectangle, peer
 	}
 
 	bubbleBgMask := extractCoreBubbleBgMask(isBg, roi, workRect)
+	if refinedBg, ok := refineBubbleBgFromMask(pixels, bubbleBgMask, bgColor); ok {
+		bgColor = refinedBg
+		res.BgColor = refinedBg
+		res.BgHex = formatNRGBAHex(refinedBg)
+	}
 	rawTextMask := extractEnclosedTextMask(bubbleBgMask, rw, rh)
 
 	bubbleMask := make([]bool, nPix)
@@ -378,6 +383,7 @@ func detectDominantBubbleBg(pixels []color.NRGBA, roi, raw image.Rectangle) colo
 	pg := (peakBin >> 4) & 0xF
 	pb := peakBin & 0xF
 
+	// Prefer pixels strictly inside the dominant peak bin so anti-aliased edge gray doesn't pull clean whites darker.
 	rs := make([]uint8, 0, rawW*rawH/2)
 	gs := make([]uint8, 0, rawW*rawH/2)
 	bs := make([]uint8, 0, rawW*rawH/2)
@@ -388,10 +394,30 @@ func detectDominantBubbleBg(pixels []color.NRGBA, roi, raw image.Rectangle) colo
 			br := int(px.R) >> 4
 			bg := int(px.G) >> 4
 			bb := int(px.B) >> 4
-			if absInt(br-pr) <= 1 && absInt(bg-pg) <= 1 && absInt(bb-pb) <= 1 {
+			if br == pr && bg == pg && bb == pb {
 				rs = append(rs, px.R)
 				gs = append(gs, px.G)
 				bs = append(bs, px.B)
+			}
+		}
+	}
+	minExact := max(32, (rawW*rawH)/12)
+	if len(rs) < minExact {
+		rs = rs[:0]
+		gs = gs[:0]
+		bs = bs[:0]
+		for y := raw.Min.Y; y < raw.Max.Y; y++ {
+			ly := y - roi.Min.Y
+			for x := raw.Min.X; x < raw.Max.X; x++ {
+				px := pixels[ly*rw+(x-roi.Min.X)]
+				br := int(px.R) >> 4
+				bg := int(px.G) >> 4
+				bb := int(px.B) >> 4
+				if absInt(br-pr) <= 1 && absInt(bg-pg) <= 1 && absInt(bb-pb) <= 1 {
+					rs = append(rs, px.R)
+					gs = append(gs, px.G)
+					bs = append(bs, px.B)
+				}
 			}
 		}
 	}
@@ -404,6 +430,35 @@ func detectDominantBubbleBg(pixels []color.NRGBA, roi, raw image.Rectangle) colo
 		B: medianUint8(bs),
 		A: 255,
 	}
+}
+
+func refineBubbleBgFromMask(pixels []color.NRGBA, bgMask []bool, seed color.NRGBA) (color.NRGBA, bool) {
+	pr := int(seed.R) >> 4
+	pg := int(seed.G) >> 4
+	pb := int(seed.B) >> 4
+	rs := make([]uint8, 0, len(bgMask)/2)
+	gs := make([]uint8, 0, len(bgMask)/2)
+	bs := make([]uint8, 0, len(bgMask)/2)
+	for i, inBg := range bgMask {
+		if !inBg {
+			continue
+		}
+		px := pixels[i]
+		if (int(px.R)>>4) == pr && (int(px.G)>>4) == pg && (int(px.B)>>4) == pb {
+			rs = append(rs, px.R)
+			gs = append(gs, px.G)
+			bs = append(bs, px.B)
+		}
+	}
+	if len(rs) < 16 {
+		return color.NRGBA{}, false
+	}
+	return color.NRGBA{
+		R: medianUint8(rs),
+		G: medianUint8(gs),
+		B: medianUint8(bs),
+		A: 255,
+	}, true
 }
 
 func pixelLum(c color.NRGBA) float64 {

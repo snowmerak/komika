@@ -203,13 +203,95 @@ func decodePageConfig(ps pageStream) (image.Config, error) {
 	return config, err
 }
 
+var (
+	webpYTab [256]float64
+	webpCrR  [256]float64
+	webpCbG  [256]float64
+	webpCrG  [256]float64
+	webpCbB  [256]float64
+)
+
+func init() {
+	for i := 0; i < 256; i++ {
+		yp := float64(i) - 16.0
+		cbp := float64(i) - 128.0
+		crp := float64(i) - 128.0
+		webpYTab[i] = 1.16438356 * yp
+		webpCrR[i] = 1.59602679 * crp
+		webpCbG[i] = -0.39176229 * cbp
+		webpCrG[i] = -0.81296765 * crp
+		webpCbB[i] = 2.01723214 * cbp
+	}
+}
+
+func clampFloatToByte(v float64) uint8 {
+	if v <= 0 {
+		return 0
+	}
+	if v >= 255 {
+		return 255
+	}
+	return uint8(math.Round(v))
+}
+
+// normalizeWebPYCbCr converts lossy WebP BT.601 studio-range (Y in 16..235) YCbCr frames
+// to full-range sRGB NRGBA so studio white (Y=235) maps to #ffffff instead of #ebebeb.
+func normalizeWebPYCbCr(img image.Image) image.Image {
+	switch src := img.(type) {
+	case *image.YCbCr:
+		b := src.Bounds()
+		dst := image.NewNRGBA(b)
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			rowBase := (y - b.Min.Y) * dst.Stride
+			for x := b.Min.X; x < b.Max.X; x++ {
+				yi := src.YOffset(x, y)
+				ci := src.COffset(x, y)
+				yv := webpYTab[src.Y[yi]]
+				cb := src.Cb[ci]
+				cr := src.Cr[ci]
+				off := rowBase + (x-b.Min.X)*4
+				dst.Pix[off+0] = clampFloatToByte(yv + webpCrR[cr])
+				dst.Pix[off+1] = clampFloatToByte(yv + webpCbG[cb] + webpCrG[cr])
+				dst.Pix[off+2] = clampFloatToByte(yv + webpCbB[cb])
+				dst.Pix[off+3] = 255
+			}
+		}
+		return dst
+	case *image.NYCbCrA:
+		b := src.Bounds()
+		dst := image.NewNRGBA(b)
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			rowBase := (y - b.Min.Y) * dst.Stride
+			for x := b.Min.X; x < b.Max.X; x++ {
+				yi := src.YOffset(x, y)
+				ci := src.COffset(x, y)
+				ai := src.AOffset(x, y)
+				yv := webpYTab[src.Y[yi]]
+				cb := src.Cb[ci]
+				cr := src.Cr[ci]
+				off := rowBase + (x-b.Min.X)*4
+				dst.Pix[off+0] = clampFloatToByte(yv + webpCrR[cr])
+				dst.Pix[off+1] = clampFloatToByte(yv + webpCbG[cb] + webpCrG[cr])
+				dst.Pix[off+2] = clampFloatToByte(yv + webpCbB[cb])
+				dst.Pix[off+3] = src.A[ai]
+			}
+		}
+		return dst
+	default:
+		return img
+	}
+}
+
 func decodePageImage(ps pageStream) (image.Image, error) {
 	r, err := ps.open()
 	if err != nil {
 		return nil, err
 	}
 	defer r.Close()
-	decoded, _, err := image.Decode(r)
+	decoded, format, err := image.Decode(r)
+	if err == nil && format == "webp" {
+		decoded = normalizeWebPYCbCr(decoded)
+	}
 	return decoded, err
 }
 

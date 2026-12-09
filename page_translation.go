@@ -365,6 +365,11 @@ func (s *ComicService) GetCachedPageTranslation(index int) (*PageTranslation, er
 	if !ok || cached == nil {
 		return nil, nil
 	}
+	if len(cached.Bubbles) > 0 {
+		if img, decErr := s.decodeUpscalePage(slot, index, ps); decErr == nil && img != nil {
+			refreshBubbleVisuals(img, cached.Bubbles)
+		}
+	}
 
 	s.mu.Lock()
 	if s.active != nil && s.active.generation == slot.generation {
@@ -542,43 +547,7 @@ func (s *ComicService) UpdatePageTranslationBubbles(index int, bubbles []Transla
 		}
 	}
 
-	if pageImg != nil {
-		b := pageImg.Bounds()
-		imgW := float64(b.Dx())
-		imgH := float64(b.Dy())
-		if imgW > 0 && imgH > 0 {
-			for i := range sanitized {
-				nb := &sanitized[i]
-				px1 := b.Min.X + int(math.Floor(nb.X*imgW))
-				py1 := b.Min.Y + int(math.Floor(nb.Y*imgH))
-				px2 := b.Min.X + int(math.Ceil((nb.X+nb.Width)*imgW))
-				py2 := b.Min.Y + int(math.Ceil((nb.Y+nb.Height)*imgH))
-				newRect := image.Rect(px1, py1, px2, py2).Intersect(b)
-				if newRect.Empty() {
-					continue
-				}
-				seg := AnalyzeBubbleRegion(pageImg, newRect)
-				if seg.Kind == BubbleKindSolid {
-					if maskURL := EncodeTextMaskPNGDataURL(seg); maskURL != "" {
-						nb.MaskX = clamp01(float64(seg.ROI.Min.X-b.Min.X) / imgW)
-						nb.MaskY = clamp01(float64(seg.ROI.Min.Y-b.Min.Y) / imgH)
-						nb.MaskWidth = clamp01(float64(seg.ROI.Dx()) / imgW)
-						nb.MaskHeight = clamp01(float64(seg.ROI.Dy()) / imgH)
-						nb.MaskDataURL = maskURL
-						nb.BackgroundColor = seg.BgHex
-						nb.TextColor = seg.FgHex
-						continue
-					}
-				}
-				nb.MaskX = 0
-				nb.MaskY = 0
-				nb.MaskWidth = 0
-				nb.MaskHeight = 0
-				nb.MaskDataURL = ""
-				nb.BackgroundColor, nb.TextColor = sampleBubbleColors(pageImg, newRect)
-			}
-		}
-	}
+	refreshBubbleVisuals(pageImg, sanitized)
 
 	s.mu.Lock()
 	if s.active == nil || s.active.generation != slot.generation {
@@ -626,7 +595,7 @@ func (s *ComicService) executePageTranslation(
 		return nil, err
 	}
 
-	out, _, err := translateStreamWithDecoder(
+	out, cacheHit, err := translateStreamWithDecoder(
 		ctx,
 		sem,
 		client,
@@ -640,7 +609,68 @@ func (s *ComicService) executePageTranslation(
 			return s.decodeUpscalePage(slot, pageIndex, ps)
 		},
 	)
+	if err == nil && cacheHit && out != nil && len(out.Bubbles) > 0 {
+		if img, decErr := s.decodeUpscalePage(slot, pageIndex, ps); decErr == nil && img != nil {
+			refreshBubbleVisuals(img, out.Bubbles)
+		}
+	}
 	return out, err
+}
+
+// refreshBubbleVisuals recomputes background/text colors and glyph masks from img pixels while preserving each bubble's X/Y/Width/Height.
+func refreshBubbleVisuals(img image.Image, bubbles []TranslatedBubble) {
+	if img == nil || len(bubbles) == 0 {
+		return
+	}
+	b := img.Bounds()
+	imgW := float64(b.Dx())
+	imgH := float64(b.Dy())
+	if imgW <= 0 || imgH <= 0 {
+		return
+	}
+
+	rects := make([]image.Rectangle, len(bubbles))
+	for i, tb := range bubbles {
+		px1 := b.Min.X + int(math.Floor(tb.X*imgW))
+		py1 := b.Min.Y + int(math.Floor(tb.Y*imgH))
+		px2 := b.Min.X + int(math.Ceil((tb.X+tb.Width)*imgW))
+		py2 := b.Min.Y + int(math.Ceil((tb.Y+tb.Height)*imgH))
+		rects[i] = image.Rect(px1, py1, px2, py2).Intersect(b)
+	}
+
+	peers := make([]image.Rectangle, 0, max(0, len(bubbles)-1))
+	for i := range bubbles {
+		r := rects[i]
+		if r.Empty() {
+			continue
+		}
+		peers = peers[:0]
+		for j, pr := range rects {
+			if j != i && !pr.Empty() {
+				peers = append(peers, pr)
+			}
+		}
+		nb := &bubbles[i]
+		seg := AnalyzeBubbleRegionWithPeers(img, r, peers)
+		if seg.Kind == BubbleKindSolid {
+			if maskURL := EncodeTextMaskPNGDataURL(seg); maskURL != "" {
+				nb.MaskX = clamp01(float64(seg.ROI.Min.X-b.Min.X) / imgW)
+				nb.MaskY = clamp01(float64(seg.ROI.Min.Y-b.Min.Y) / imgH)
+				nb.MaskWidth = clamp01(float64(seg.ROI.Dx()) / imgW)
+				nb.MaskHeight = clamp01(float64(seg.ROI.Dy()) / imgH)
+				nb.MaskDataURL = maskURL
+				nb.BackgroundColor = seg.BgHex
+				nb.TextColor = seg.FgHex
+				continue
+			}
+		}
+		nb.MaskX = 0
+		nb.MaskY = 0
+		nb.MaskWidth = 0
+		nb.MaskHeight = 0
+		nb.MaskDataURL = ""
+		nb.BackgroundColor, nb.TextColor = sampleBubbleColors(img, r)
+	}
 }
 
 func translateStreamWithDecoder(

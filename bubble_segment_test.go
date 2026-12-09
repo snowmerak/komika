@@ -396,6 +396,28 @@ func TestAnalyzeBubbleRegionExpandsPartialClosedBubble(t *testing.T) {
 	}
 }
 
+func TestAnalyzeBubbleRegionCleanWhitePreservesPureWhiteWithGrayFringe(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 180, 180))
+	drawFilledRect(img, img.Bounds(), color.NRGBA{R: 40, G: 40, B: 40, A: 255})
+	// Closed pure-white #ffffff bubble
+	drawFilledRect(img, image.Rect(24, 24, 156, 156), color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	drawRectOutline(img, image.Rect(20, 20, 160, 160), color.NRGBA{R: 15, G: 15, B: 15, A: 255}, 4)
+
+	// Draw dark text columns surrounded by 2px #e4e4e4 (bin 14) anti-aliasing fringes.
+	drawFilledRect(img, image.Rect(68, 60, 84, 120), color.NRGBA{R: 228, G: 228, B: 228, A: 255})
+	drawFilledRect(img, image.Rect(96, 60, 112, 120), color.NRGBA{R: 228, G: 228, B: 228, A: 255})
+	drawFilledRect(img, image.Rect(70, 62, 82, 118), color.NRGBA{R: 20, G: 20, B: 20, A: 255})
+	drawFilledRect(img, image.Rect(98, 62, 110, 118), color.NRGBA{R: 20, G: 20, B: 20, A: 255})
+
+	res := AnalyzeBubbleRegion(img, image.Rect(28, 28, 152, 152))
+	if res.Kind != BubbleKindSolid {
+		t.Fatalf("expected solid_bubble, got %s", res.Kind)
+	}
+	if res.BgHex != "#ffffff" {
+		t.Fatalf("expected pure #ffffff bg without gray fringe pull, got %s", res.BgHex)
+	}
+}
+
 func renderComparisonSheet(src image.Image, results []BubbleSegmentResult) image.Image {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()

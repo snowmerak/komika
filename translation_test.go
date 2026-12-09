@@ -1517,3 +1517,148 @@ func TestUpdatePageTranslationBubblesPersistsToDiskCache(t *testing.T) {
 		t.Fatalf("expected persisted bubble coordinates from disk cache, got %+v", reloaded)
 	}
 }
+
+func TestCachedTranslationRefreshesBackgroundFromPixels(t *testing.T) {
+	img := image.NewNRGBA(image.Rect(0, 0, 240, 240))
+	for y := 0; y < 240; y++ {
+		for x := 0; x < 240; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 50, G: 50, B: 50, A: 255})
+		}
+	}
+	cx, cy, rx, ry := 120.0, 120.0, 72.0, 82.0
+	for y := 25; y < 215; y++ {
+		for x := 35; x < 205; x++ {
+			dx := (float64(x) - cx) / rx
+			dy := (float64(y) - cy) / ry
+			d := dx*dx + dy*dy
+			if d <= 0.88 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			} else if d <= 1.04 {
+				img.SetNRGBA(x, y, color.NRGBA{R: 15, G: 15, B: 15, A: 255})
+			}
+		}
+	}
+	for _, x := range []int{96, 130} {
+		for y := 75; y < 165; y++ {
+			for xx := x; xx < x+12; xx++ {
+				img.SetNRGBA(xx, y, color.NRGBA{R: 18, G: 18, B: 18, A: 255})
+			}
+		}
+	}
+
+	imgPath := filepath.Join(t.TempDir(), "clean_bubble.png")
+	f, err := os.Create(imgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewLibraryStoreAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewComicServiceWithStore(store)
+	cfg := TranslationSettings{
+		Enabled:          true,
+		Endpoint:         "http://127.0.0.1:1/v1", // Unreachable: guarantees 0 network calls on cache hit.
+		Model:            "qwen4-35b-a3b-uncensored",
+		TranslationModel: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
+		TargetLanguage:   "Korean",
+		ReasoningMode:    "none",
+	}
+	savedCfg, err := svc.UpdateTranslationSettings(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.openPath(imgPath, false); err != nil {
+		t.Fatal(err)
+	}
+
+	slot, err := svc.acquireSourceLease()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps, err := slot.source.StreamPage(0)
+	if err != nil {
+		svc.releaseSourceLease(slot)
+		t.Fatal(err)
+	}
+	imgHash, err := hashPageStream(ps)
+	svc.releaseSourceLease(slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const wantX, wantY, wantW, wantH = 0.25, 0.20, 0.50, 0.60
+	diskKey := translationDiskKey(imgHash, translationConfigKey(*savedCfg))
+	stale := &PageTranslation{
+		PageIndex: 0,
+		Model:     "stale-model",
+		Bubbles: []TranslatedBubble{{
+			X:               wantX,
+			Y:               wantY,
+			Width:           wantW,
+			Height:          wantH,
+			Source:          "テスト",
+			Translation:     "테스트",
+			BackgroundColor: "#ebebeb",
+			TextColor:       "#777777",
+			MaskX:           0.1,
+			MaskY:           0.1,
+			MaskWidth:       0.2,
+			MaskHeight:      0.2,
+			MaskDataURL:     "data:image/png;base64,STALE",
+		}},
+	}
+	if err := svc.translationDiskCache.Put(diskKey, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. GetCachedPageTranslation must re-analyze pixels and replace stale #ebebeb / STALE mask.
+	gotCached, err := svc.GetCachedPageTranslation(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCached == nil || len(gotCached.Bubbles) != 1 {
+		t.Fatalf("expected 1 cached bubble, got %+v", gotCached)
+	}
+	b1 := gotCached.Bubbles[0]
+	if b1.BackgroundColor != "#ffffff" || b1.TextColor != "#111111" {
+		t.Fatalf("expected refreshed #ffffff/#111111 colors, got bg=%s fg=%s", b1.BackgroundColor, b1.TextColor)
+	}
+	if !strings.HasPrefix(b1.MaskDataURL, "data:image/png;base64,") || b1.MaskDataURL == "data:image/png;base64,STALE" {
+		t.Fatalf("expected fresh PNG mask data URL, got %q", b1.MaskDataURL)
+	}
+	if b1.X != wantX || b1.Y != wantY || b1.Width != wantW || b1.Height != wantH {
+		t.Fatalf("expected bubble rect preserved on refresh, got (%f,%f %fx%f)", b1.X, b1.Y, b1.Width, b1.Height)
+	}
+
+	// 2. Clear memory cache and verify TranslatePage(0, false) also refreshes from pixels with 0 network calls.
+	svc.mu.Lock()
+	svc.translationCache = make(map[translationCacheKey]*PageTranslation)
+	svc.mu.Unlock()
+
+	gotTr, err := svc.TranslatePage(0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotTr == nil || len(gotTr.Bubbles) != 1 {
+		t.Fatalf("expected 1 translated bubble from disk cache, got %+v", gotTr)
+	}
+	b2 := gotTr.Bubbles[0]
+	if b2.BackgroundColor != "#ffffff" || b2.TextColor != "#111111" {
+		t.Fatalf("expected TranslatePage cache hit to refresh colors, got bg=%s fg=%s", b2.BackgroundColor, b2.TextColor)
+	}
+	if !strings.HasPrefix(b2.MaskDataURL, "data:image/png;base64,") || b2.MaskDataURL == "data:image/png;base64,STALE" {
+		t.Fatalf("expected TranslatePage cache hit to refresh mask, got %q", b2.MaskDataURL)
+	}
+	if b2.X != wantX || b2.Y != wantY || b2.Width != wantW || b2.Height != wantH {
+		t.Fatalf("expected bubble rect preserved in TranslatePage, got (%f,%f %fx%f)", b2.X, b2.Y, b2.Width, b2.Height)
+	}
+}
