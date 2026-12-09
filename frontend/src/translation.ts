@@ -65,9 +65,14 @@ export interface NormalizedRect {
 }
 
 const MIN_NORMALIZED_BOX = 0.005;
-const DEFAULT_MIN_FONT_PX = 9;
-const DEFAULT_MAX_FONT_PX = 42;
+export const MIN_BUBBLE_FONT_PX = 4;
+export const MAX_BUBBLE_FONT_PX = 42;
+const DEFAULT_MIN_FONT_PX = MIN_BUBBLE_FONT_PX;
+const DEFAULT_MAX_FONT_PX = MAX_BUBBLE_FONT_PX;
 const DEFAULT_LINE_HEIGHT = 1.18;
+const COMPACT_THRESHOLD_PX = 10;
+const KEEP_ALL_COMFORT_PX = 9;
+const PREFER_WRAP_GAIN_PX = 1.5;
 
 export function isTranslatableImageMime(mime: string): boolean {
   if (typeof mime !== "string") return false;
@@ -223,38 +228,34 @@ export function normalizeBubbleTranslationText(raw: string): string {
     .join("\n");
 }
 
-export function computeExpandedBubbleRect(input: {
-  base: NormalizedRect;
-  targetWidthPx: number;
-  targetHeightPx: number;
-  overlayWidthPx: number;
-  overlayHeightPx: number;
-  maxWidthFraction?: number;
-  maxHeightFraction?: number;
-  edgeMargin?: number;
-}): NormalizedRect {
-  const { base, targetWidthPx, targetHeightPx, overlayWidthPx, overlayHeightPx } = input;
-  if (overlayWidthPx <= 0 || overlayHeightPx <= 0) {
-    return base;
+export function searchMaxFittingFontSize(
+  minPx: number,
+  maxPx: number,
+  fits: (fontSizePx: number) => boolean,
+  stepPx = 0.5
+): number | null {
+  const step = Number.isFinite(stepPx) && stepPx > 0 ? stepPx : 0.5;
+  if (!Number.isFinite(minPx) || !Number.isFinite(maxPx) || maxPx < minPx) {
+    return null;
   }
-  const edgeMargin = input.edgeMargin ?? 0.005;
-  const maxAllowedW = Math.max(base.width, Math.min(1 - edgeMargin * 2, input.maxWidthFraction ?? 0.48));
-  const maxAllowedH = Math.max(base.height, Math.min(1 - edgeMargin * 2, input.maxHeightFraction ?? 0.45));
+  const loStart = Math.ceil(minPx / step);
+  const hiEnd = Math.floor(maxPx / step);
+  if (hiEnd < loStart) return null;
 
-  const desiredW = Number.isFinite(targetWidthPx) ? targetWidthPx / overlayWidthPx : base.width;
-  const desiredH = Number.isFinite(targetHeightPx) ? targetHeightPx / overlayHeightPx : base.height;
-
-  const width = Math.max(base.width, Math.min(maxAllowedW, desiredW));
-  const height = Math.max(base.height, Math.min(maxAllowedH, desiredH));
-
-  const cx = base.x + base.width / 2;
-  const cy = base.y + base.height / 2;
-  const maxX = Math.max(edgeMargin, 1 - edgeMargin - width);
-  const maxY = Math.max(edgeMargin, 1 - edgeMargin - height);
-  const x = Math.max(edgeMargin, Math.min(maxX, cx - width / 2));
-  const y = Math.max(edgeMargin, Math.min(maxY, cy - height / 2));
-
-  return { x, y, width, height };
+  let loIdx = loStart;
+  let hiIdx = hiEnd;
+  let bestIdx = -1;
+  while (loIdx <= hiIdx) {
+    const midIdx = Math.floor((loIdx + hiIdx) / 2);
+    const candidate = midIdx * step;
+    if (fits(candidate)) {
+      bestIdx = midIdx;
+      loIdx = midIdx + 1;
+    } else {
+      hiIdx = midIdx - 1;
+    }
+  }
+  return bestIdx >= 0 ? bestIdx * step : null;
 }
 
 function readBaseBubbleRect(bubbleEl: HTMLElement): NormalizedRect | null {
@@ -285,141 +286,83 @@ function measurePadding(bubbleEl: HTMLElement): { padX: number; padY: number } {
 
 export function fitBubbleElementText(
   bubbleEl: HTMLElement,
-  textEl: HTMLElement,
-  overlayEl?: HTMLElement | null
+  textEl: HTMLElement
 ): void {
   const base = readBaseBubbleRect(bubbleEl);
   if (base) {
     applyBubbleRectStyle(bubbleEl, base);
   }
-  bubbleEl.classList.remove("reader__translation-bubble--expanded");
+  bubbleEl.style.padding = "";
   textEl.style.overflowWrap = "";
+  textEl.style.wordBreak = "";
+  textEl.style.lineHeight = "";
 
   const boxW = bubbleEl.clientWidth;
   const boxH = bubbleEl.clientHeight;
   if (boxW < 4 || boxH < 4) return;
 
+  const fitsIn = (innerW: number, innerH: number) => (sizePx: number): boolean => {
+    textEl.style.fontSize = `${sizePx}px`;
+    return textEl.scrollWidth <= innerW + 1 && textEl.scrollHeight <= innerH + 1;
+  };
+
+  // Pass 1: Default padding & line-height with natural keep-all word wrapping.
   const { padX, padY } = measurePadding(bubbleEl);
-  const innerW = Math.max(6, boxW - padX);
-  const innerH = Math.max(6, boxH - padY);
+  const innerW = Math.max(4, boxW - padX);
+  const innerH = Math.max(4, boxH - padY);
+  const maxPx = Math.min(MAX_BUBBLE_FONT_PX, Math.max(MIN_BUBBLE_FONT_PX, Math.floor(innerH)));
 
-  const parentEl = overlayEl ?? bubbleEl.parentElement;
-  const ovW = parentEl?.clientWidth ?? 0;
-  const ovH = parentEl?.clientHeight ?? 0;
-  const minReadablePx = ovW > 0 ? Math.max(9, Math.min(12, Math.round(ovW * 0.015))) : 10;
-
-  const text = textEl.textContent ?? "";
-  let lo = minReadablePx;
-  let hi = Math.min(
-    42,
-    Math.max(
-      lo,
-      Math.ceil(estimateBubbleFontSize(text, boxW, boxH, { minPx: minReadablePx, maxPx: 42 }) * 1.45)
-    )
-  );
-  let best = -1;
-
-  for (let step = 0; step < 7 && lo <= hi; step++) {
-    const mid = Math.floor((lo + hi) / 2);
-    textEl.style.fontSize = `${mid}px`;
-    const fitsW = textEl.scrollWidth <= innerW + 1;
-    const fitsH = textEl.scrollHeight <= innerH + 1;
-    if (fitsW && fitsH) {
-      best = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
+  if (maxPx >= COMPACT_THRESHOLD_PX) {
+    const bestNormal = searchMaxFittingFontSize(
+      COMPACT_THRESHOLD_PX,
+      maxPx,
+      fitsIn(innerW, innerH)
+    );
+    if (bestNormal !== null) {
+      textEl.style.fontSize = `${bestNormal}px`;
+      return;
     }
   }
 
-  if (best >= minReadablePx) {
-    textEl.style.fontSize = `${best}px`;
+  // Pass 2: Tighten inner padding & line-height within the fixed base box, keeping keep-all.
+  bubbleEl.style.padding = "2px 3px";
+  textEl.style.lineHeight = "1.14";
+  const compactPad = measurePadding(bubbleEl);
+  const cInnerW = Math.max(4, boxW - compactPad.padX);
+  const cInnerH = Math.max(4, boxH - compactPad.padY);
+  const cMaxPx = Math.min(MAX_BUBBLE_FONT_PX, Math.max(MIN_BUBBLE_FONT_PX, Math.floor(cInnerH)));
+
+  const bestKeepAll = searchMaxFittingFontSize(
+    MIN_BUBBLE_FONT_PX,
+    cMaxPx,
+    fitsIn(cInnerW, cInnerH)
+  );
+  if (bestKeepAll !== null && bestKeepAll >= KEEP_ALL_COMFORT_PX) {
+    textEl.style.fontSize = `${bestKeepAll}px`;
     return;
   }
 
-  // Step B: Auto-expand bubble box so text stays at a readable size without clipping.
-  if (ovW > 0 && ovH > 0 && base) {
-    bubbleEl.classList.add("reader__translation-bubble--expanded");
-    textEl.style.fontSize = `${minReadablePx}px`;
-
-    const basePxW = base.width * ovW;
-    const basePxH = base.height * ovH;
-    const minWrapW = Math.min(ovW * 0.34, Math.max(basePxW, minReadablePx * 7));
-    const rawCandidates = [
-      basePxW,
-      minWrapW,
-      basePxW * 1.3,
-      basePxW * 1.65,
-      basePxW * 2.0,
-      basePxW * 2.4,
-      ovW * 0.48,
-    ];
-    const candidates: number[] = [];
-    for (const w of rawCandidates) {
-      const clamped = Math.max(basePxW, Math.min(ovW * 0.48, w));
-      if (!candidates.some((prev) => Math.abs(prev - clamped) < 2)) {
-        candidates.push(clamped);
-      }
-    }
-    candidates.sort((a, b) => a - b);
-
-    const expPad = measurePadding(bubbleEl);
-    let fitted = false;
-    for (let i = 0; i < candidates.length; i++) {
-      const candW = candidates[i]!;
-      const widthRect = computeExpandedBubbleRect({
-        base,
-        targetWidthPx: candW,
-        targetHeightPx: basePxH,
-        overlayWidthPx: ovW,
-        overlayHeightPx: ovH,
-      });
-      applyBubbleRectStyle(bubbleEl, widthRect);
-      const neededH = Math.ceil(textEl.scrollHeight + expPad.padY + 4);
-      const finalRect = computeExpandedBubbleRect({
-        base,
-        targetWidthPx: candW,
-        targetHeightPx: Math.max(basePxH, neededH),
-        overlayWidthPx: ovW,
-        overlayHeightPx: ovH,
-      });
-      applyBubbleRectStyle(bubbleEl, finalRect);
-
-      const curInnerW = Math.max(6, bubbleEl.clientWidth - expPad.padX);
-      const curInnerH = Math.max(6, bubbleEl.clientHeight - expPad.padY);
-      const fitsNow = textEl.scrollWidth <= curInnerW + 1 && textEl.scrollHeight <= curInnerH + 1;
-      const tooTallStrip = neededH > candW * 1.9 && i + 1 < candidates.length;
-      if (fitsNow && !tooTallStrip) {
-        fitted = true;
-        break;
-      }
-      if (fitsNow && i === candidates.length - 1) {
-        fitted = true;
-        break;
-      }
-    }
-    if (fitted) return;
-  }
-
-  // Step C: Extreme fallback — shrink down to 7px and allow arbitrary word break so nothing clips.
+  // Pass 3: Allow syllable/character-level wrapping inside the fixed base box for narrow bubbles.
+  textEl.style.wordBreak = "normal";
   textEl.style.overflowWrap = "anywhere";
-  const curPad = measurePadding(bubbleEl);
-  const curInnerW = Math.max(6, bubbleEl.clientWidth - curPad.padX);
-  const curInnerH = Math.max(6, bubbleEl.clientHeight - curPad.padY);
-  let fLo = 7;
-  let fHi = minReadablePx;
-  let fBest = fLo;
-  for (let step = 0; step < 5 && fLo <= fHi; step++) {
-    const mid = Math.floor((fLo + fHi) / 2);
-    textEl.style.fontSize = `${mid}px`;
-    if (textEl.scrollWidth <= curInnerW + 1 && textEl.scrollHeight <= curInnerH + 1) {
-      fBest = mid;
-      fLo = mid + 1;
-    } else {
-      fHi = mid - 1;
-    }
+  textEl.style.lineHeight = "1.12";
+  const bestWrap = searchMaxFittingFontSize(
+    MIN_BUBBLE_FONT_PX,
+    cMaxPx,
+    fitsIn(cInnerW, cInnerH)
+  );
+  if (
+    bestKeepAll !== null &&
+    (bestWrap === null || bestWrap < bestKeepAll + PREFER_WRAP_GAIN_PX)
+  ) {
+    textEl.style.wordBreak = "";
+    textEl.style.overflowWrap = "";
+    textEl.style.lineHeight = "1.14";
+    textEl.style.fontSize = `${bestKeepAll}px`;
+    return;
   }
-  textEl.style.fontSize = `${fBest}px`;
+
+  textEl.style.fontSize = `${bestWrap ?? MIN_BUBBLE_FONT_PX}px`;
 }
 
 export function fitAllOverlayBubbles(overlay: HTMLElement): void {
@@ -428,7 +371,7 @@ export function fitAllOverlayBubbles(overlay: HTMLElement): void {
     if (!(bubbleEl instanceof HTMLElement)) continue;
     const textEl = bubbleEl.querySelector(".reader__translation-text");
     if (textEl instanceof HTMLElement) {
-      fitBubbleElementText(bubbleEl, textEl, overlay);
+      fitBubbleElementText(bubbleEl, textEl);
     }
   }
 }

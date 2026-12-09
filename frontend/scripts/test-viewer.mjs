@@ -1152,8 +1152,10 @@ try {
   );
 
   const smallBoxFont = translation.estimateBubbleFontSize("안녕하세요 반갑습니다 정말 길고 긴 대사입니다", 60, 80);
+  const tightBoxFont = translation.estimateBubbleFontSize("정말이지 믿을 수 없을 만큼 길고 긴 대사입니다만 그래도 말풍선 안에 꼭 맞춰야 해요", 55, 75);
   const largeBoxFont = translation.estimateBubbleFontSize("야!", 180, 220);
-  assert.ok(smallBoxFont >= 9 && smallBoxFont <= 42);
+  assert.ok(smallBoxFont >= 4 && smallBoxFont <= 42);
+  assert.ok(tightBoxFont >= 4 && tightBoxFont < 9);
   assert.ok(largeBoxFont > smallBoxFont);
 
   assert.equal(
@@ -1257,31 +1259,182 @@ try {
   );
   assert.equal(translation.normalizeBubbleTranslationText("  \n \r\n "), "");
 
-  // Auto-expand centered and clamped to left/right/top/bottom bounds
+  // searchMaxFittingFontSize 0.5px binary search accuracy & boundaries
   {
-    const expandedCenter = translation.computeExpandedBubbleRect({
-      base: { x: 0.4, y: 0.4, width: 0.05, height: 0.1 },
-      targetWidthPx: 200,
-      targetHeightPx: 150,
-      overlayWidthPx: 1000,
-      overlayHeightPx: 1000,
-    });
-    assert.ok(Math.abs(expandedCenter.width - 0.2) < 1e-6);
-    assert.ok(Math.abs(expandedCenter.height - 0.15) < 1e-6);
-    assert.ok(Math.abs(expandedCenter.x - 0.325) < 1e-6);
-    assert.ok(Math.abs(expandedCenter.y - 0.375) < 1e-6);
+    assert.equal(
+      translation.searchMaxFittingFontSize(4, 20, (px) => px <= 11.5),
+      11.5
+    );
+    assert.equal(
+      translation.searchMaxFittingFontSize(4, 20, (px) => px <= 4.0),
+      4
+    );
+    assert.equal(
+      translation.searchMaxFittingFontSize(4, 20, () => false),
+      null
+    );
+    assert.equal(
+      translation.searchMaxFittingFontSize(12, 8, () => true),
+      null
+    );
+  }
 
-    const clampedEdge = translation.computeExpandedBubbleRect({
-      base: { x: 0.92, y: 0.01, width: 0.05, height: 0.06 },
-      targetWidthPx: 600,
-      targetHeightPx: 600,
-      overlayWidthPx: 1000,
-      overlayHeightPx: 1000,
-    });
-    assert.ok(Math.abs(clampedEdge.width - 0.48) < 1e-6);
-    assert.ok(Math.abs(clampedEdge.height - 0.45) < 1e-6);
-    assert.ok(clampedEdge.x >= 0.005 && clampedEdge.x + clampedEdge.width <= 0.995 + 1e-6);
-    assert.ok(clampedEdge.y >= 0.005 && clampedEdge.y + clampedEdge.height <= 0.995 + 1e-6);
+  // fitBubbleElementText: shrink font inside fixed base box instead of expanding the bubble
+  {
+    const prevWindow = globalThis.window;
+    const createMockEl = (opts = {}) => {
+      const style = {
+        left: "",
+        top: "",
+        width: "",
+        height: "",
+        padding: "",
+        fontSize: "",
+        lineHeight: "",
+        wordBreak: "",
+        overflowWrap: "",
+      };
+      return {
+        dataset: opts.dataset ?? {},
+        style,
+        clientWidth: opts.clientWidth ?? 0,
+        clientHeight: opts.clientHeight ?? 0,
+        scrollWidth: 0,
+        scrollHeight: 0,
+        textContent: opts.textContent ?? "",
+      };
+    };
+
+    try {
+      globalThis.window = {
+        getComputedStyle(el) {
+          if (el.style.padding === "2px 3px") {
+            return { paddingLeft: "3px", paddingRight: "3px", paddingTop: "2px", paddingBottom: "2px" };
+          }
+          return { paddingLeft: "6px", paddingRight: "6px", paddingTop: "4px", paddingBottom: "4px" };
+        },
+      };
+
+      // 1) Long dialogue in a small bubble shrinks font (< 9px) while keeping base rect strictly fixed.
+      {
+        const bubbleEl = createMockEl({
+          clientWidth: 80,
+          clientHeight: 90,
+          dataset: { baseX: "0.2", baseY: "0.3", baseW: "0.08", baseH: "0.09" },
+        });
+        const textEl = {
+          style: {
+            fontSize: "",
+            lineHeight: "",
+            wordBreak: "",
+            overflowWrap: "",
+          },
+          textContent: "엄청나게 길고 긴 대사라서 폰트를 작게 줄여야만 말풍선 안에 들어갑니다",
+          get scrollWidth() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            const charPx = this.style.overflowWrap === "anywhere" ? fs * 6 : fs * 9;
+            return Math.min(74, Math.max(20, Math.round(charPx)));
+          },
+          get scrollHeight() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            const lh = parseFloat(this.style.lineHeight) || 1.22;
+            // Fits comfortably once font size <= 7.5px
+            const lines = Math.ceil((fs * 8.5) / 7.5) * 4;
+            return Math.round(lines * fs * lh * 0.25);
+          },
+        };
+        translation.fitBubbleElementText(bubbleEl, textEl);
+        assert.equal(bubbleEl.style.left, "20%");
+        assert.equal(bubbleEl.style.top, "30%");
+        assert.equal(bubbleEl.style.width, "8%");
+        assert.equal(bubbleEl.style.height, "9%");
+        const chosenPx = parseFloat(textEl.style.fontSize);
+        assert.ok(chosenPx >= 4 && chosenPx < 9, `expected <9px shrink, got ${chosenPx}`);
+      }
+
+      // 2) Narrow vertical bubble with long unbroken word switches to compact padding and wrap fallback.
+      {
+        const bubbleEl = createMockEl({
+          clientWidth: 42,
+          clientHeight: 110,
+          dataset: { baseX: "0.5", baseY: "0.1", baseW: "0.042", baseH: "0.11" },
+        });
+        const textEl = {
+          style: {
+            fontSize: "",
+            lineHeight: "",
+            wordBreak: "",
+            overflowWrap: "",
+          },
+          textContent: "초월적인힘을가진무언가",
+          get scrollWidth() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            if (this.style.overflowWrap === "anywhere") {
+              // Wrapping breaks token cleanly at width <= 36px for fs <= 12px
+              return Math.ceil(fs * 2.5);
+            }
+            // keep-all keeps the single long token intact
+            return Math.ceil(fs * 9);
+          },
+          get scrollHeight() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            const lh = parseFloat(this.style.lineHeight) || 1.22;
+            if (this.style.overflowWrap === "anywhere") {
+              return Math.ceil(6 * fs * lh);
+            }
+            return Math.ceil(fs * lh);
+          },
+        };
+        translation.fitBubbleElementText(bubbleEl, textEl);
+        assert.equal(bubbleEl.style.left, "50%");
+        assert.equal(bubbleEl.style.top, "10%");
+        assert.equal(bubbleEl.style.width, "4.2%");
+        assert.equal(bubbleEl.style.height, "11%");
+        assert.equal(bubbleEl.style.padding, "2px 3px");
+        assert.equal(textEl.style.wordBreak, "normal");
+        assert.equal(textEl.style.overflowWrap, "anywhere");
+        const wrapPx = parseFloat(textEl.style.fontSize);
+        assert.ok(wrapPx >= 9 && wrapPx <= 14.5, `expected readable wrapped size, got ${wrapPx}`);
+      }
+
+      // 3) Short text in a spacious bubble keeps default padding and keep-all at a larger font size.
+      {
+        const bubbleEl = createMockEl({
+          clientWidth: 160,
+          clientHeight: 180,
+          dataset: { baseX: "0.1", baseY: "0.2", baseW: "0.16", baseH: "0.18" },
+        });
+        const textEl = {
+          style: {
+            fontSize: "",
+            lineHeight: "",
+            wordBreak: "",
+            overflowWrap: "",
+          },
+          textContent: "야!",
+          get scrollWidth() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            return Math.ceil(fs * 2.2);
+          },
+          get scrollHeight() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            return Math.ceil(fs * 1.4);
+          },
+        };
+        translation.fitBubbleElementText(bubbleEl, textEl);
+        assert.equal(bubbleEl.style.padding, "");
+        assert.equal(textEl.style.wordBreak, "");
+        assert.equal(textEl.style.overflowWrap, "");
+        const spaciousPx = parseFloat(textEl.style.fontSize);
+        assert.ok(spaciousPx >= 30 && spaciousPx <= 42, `expected large font in spacious bubble, got ${spaciousPx}`);
+      }
+    } finally {
+      if (prevWindow === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWindow;
+      }
+    }
   }
 
 

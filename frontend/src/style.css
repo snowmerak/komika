@@ -850,14 +850,9 @@ body {
     var(--font-sans);
 }
 
-.reader__translation-bubble--expanded {
-  border-radius: 10px;
-  padding: 4px 7px;
-  z-index: 3;
-}
-
 .reader__translation-text {
   display: block;
+  min-width: 0;
   max-width: 100%;
   max-height: 100%;
   font-weight: 700;
