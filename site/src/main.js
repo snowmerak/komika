@@ -2,10 +2,10 @@ import "./theme.css";
 import "./site.css";
 
 const GH = "https://github.com/snowmerak/komika";
+const RELEASE_V052 = `${GH}/releases/tag/v0.5.2`;
 const RELEASE_V051 = `${GH}/releases/tag/v0.5.1`;
-const RELEASE_V050 = `${GH}/releases/tag/v0.5.0`;
 const RELEASES = `${GH}/releases`;
-const DOCS_V051 = `${GH}/blob/main/docs/releases/v0.5.1.md`;
+const DOCS_V052 = `${GH}/blob/main/docs/releases/v0.5.2.md`;
 
 document.querySelector("#app").innerHTML = `
 <a class="site-skip" href="#main">Skip to content</a>
@@ -38,12 +38,12 @@ document.querySelector("#app").innerHTML = `
         overlays, and playback that recovers when the host WebView cannot decode a clip.
       </p>
       <div class="mp-badge-row site-hero__badges">
-        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.1</span>
+        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.2</span>
         <span class="mp-badge mp-badge--sm mp-badge--sealed">Windows · Linux · macOS</span>
         <span class="mp-badge mp-badge--sm mp-badge--partial">amd64 · arm64</span>
       </div>
       <div class="mp-button-row">
-        <a class="mp-button mp-button--primary" href="${RELEASE_V051}">Get v0.5.1</a>
+        <a class="mp-button mp-button--primary" href="${RELEASE_V052}">Get v0.5.2</a>
         <a class="mp-button mp-button--secondary" href="${GH}">View source</a>
         <a class="mp-button mp-button--ghost" href="#features">Explore features</a>
       </div>
@@ -171,11 +171,12 @@ document.querySelector("#app").innerHTML = `
   <section class="site-section" id="release" aria-labelledby="release-title">
     <div class="mp-section-heading">
       <p class="mp-eyebrow">Release</p>
-      <h2 id="release-title">What’s new in v0.5.1</h2>
+      <h2 id="release-title">What’s new in v0.5.2</h2>
       <p class="mp-text--secondary">
         Since
-        <a href="${RELEASE_V050}">v0.5.0</a>
-        — custom Sumi Darkroom UI theme and disk-persisted batch queue auto-resume.
+        <a href="${RELEASE_V051}">v0.5.1</a>
+        — split OCR &amp; translation models (<code class="site-code">gemma4</code> default) and
+        functionally grouped reader controls.
       </p>
     </div>
     <div class="mp-grid mp-grid--wide mp-grid--start">
@@ -183,25 +184,22 @@ document.querySelector("#app").innerHTML = `
         <div class="mp-card__header">
           <div>
             <p class="mp-card__eyebrow">Highlights</p>
-            <h3 class="mp-card__title">Darkroom UI · Persistent Queue · Cache</h3>
+            <h3 class="mp-card__title">Split Models · Grouped Toolbar · Native CI</h3>
           </div>
         </div>
         <ul class="site-list mp-text--secondary">
-          <li>Bespoke Sumi Darkroom &amp; Persimmon Ink theme replacing external CSS (~3× smaller CSS bundle)</li>
+          <li>Separate Detection/OCR and text Translation model settings (2-pass when distinct)</li>
+          <li>Default model updated to <code class="site-code">gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp</code></li>
+          <li>Reader toolbar grouped into Navigation, View, Scaling/Zoom, and Translation clusters</li>
+          <li>Native <code class="site-code">ubuntu-24.04-arm</code> Linux ARM64 CI packaging</li>
           <li>
-            Atomic queue persistence (<code class="site-code">translation-queue.json</code>) with
-            automatic startup resumption
+            Full persistent batch queue (<code class="site-code">translation-queue.json</code>) and
+            1 GiB / 100k sharded cache
           </li>
-          <li>
-            Separate <code class="site-code">Show</code> (<code class="site-code">O</code>) overlay and
-            <code class="site-code">Auto</code> VLM toggles + on-demand page translation
-          </li>
-          <li>1 GiB / 100,000-entry 2-char hex-sharded disk translation cache</li>
-          <li>Multi-archive FIFO queue via picker, selection, drop, or <code class="site-code">Shift+O</code></li>
         </ul>
         <div class="mp-card__actions mp-button-row">
-          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V051}">GitHub Release</a>
-          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V051}">Full notes</a>
+          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V052}">GitHub Release</a>
+          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V052}">Full notes</a>
         </div>
       </article>
       <aside class="mp-card mp-card--relic">

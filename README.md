@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.1:** Replaced Merak CSS with a custom **Sumi Darkroom** theme and added disk persistence with automatic startup resumption for the archive batch translation queue. See the [release notes](docs/releases/v0.5.1.md).
+> **v0.5.2:** Split **Detection/OCR** and **Translation** model configuration with `gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp` as the default, grouped reader toolbar controls by function, moved `linux/arm64` CI packaging to native `ubuntu-24.04-arm`, and aligned the web site with Sumi Darkroom UI. See the [release notes](docs/releases/v0.5.2.md).
 
 ## Features
 
