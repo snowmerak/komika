@@ -316,21 +316,67 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  gap: 0.5rem;
+}
+
+.reader__control-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 3px 6px;
+  border: 1px solid var(--mp-line-soft);
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.025);
+  transition:
+    border-color 140ms var(--ease-system),
+    background-color 140ms var(--ease-system);
+}
+
+.reader__control-group .mp-button--icon,
+.reader__control-group .mp-button--sm {
+  min-height: 28px;
+  height: 28px;
+}
+
+.reader__control-group .mp-button--icon {
+  width: 28px;
+  min-width: 28px;
+}
+
+.reader__control-group .mp-select {
+  min-height: 28px;
+  padding-top: 0.2rem;
+  padding-bottom: 0.2rem;
+  font-size: 0.82rem;
+}
+
+.reader__control-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--mp-line-soft);
+  flex: 0 0 auto;
+}
+
+.reader__control-group--translation:has([aria-pressed="true"]) {
+  border-color: rgba(240, 140, 66, 0.34);
+  background: rgba(240, 140, 66, 0.05);
 }
 
 .reader__page-form {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 0.35rem;
   font-family: var(--font-mono);
   font-size: 0.82rem;
   color: var(--mp-text-secondary);
 }
 
 .reader__page-input {
-  width: 4.5rem;
-  min-height: 32px;
+  width: 3.6rem;
+  min-height: 28px;
+  padding: 0.15rem 0.35rem;
   text-align: center;
   font-family: var(--font-mono);
 }
@@ -343,26 +389,29 @@ body {
 }
 
 .reader__mode-select {
-  min-width: 9.5rem;
-  max-width: 12rem;
+  min-width: 8.5rem;
+  max-width: 11.5rem;
 }
 
 .reader__stretch {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 0.4rem;
+  padding: 0 0.2rem;
   font-size: 0.82rem;
   color: var(--mp-text-secondary);
   user-select: none;
+  white-space: nowrap;
 }
 
 .reader__zoom-label {
-  min-width: 3.5rem;
+  min-width: 3.25rem;
   font-family: var(--font-mono);
 }
 
 .reader__progress {
-  width: 7rem;
+  width: 5rem;
+  margin-left: 2px;
 }
 
 .reader__stage {
@@ -846,14 +895,19 @@ body {
 .reader__translation-group {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 0.35rem;
 }
 
 .reader__translation-status {
+  padding: 0 0.25rem;
   font-family: var(--font-mono);
   font-size: 0.74rem;
   color: var(--mp-text-secondary);
   white-space: nowrap;
+}
+
+.reader__translation-status:empty {
+  display: none;
 }
 
 .reader__translation-status--error {

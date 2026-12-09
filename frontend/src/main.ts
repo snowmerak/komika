@@ -4166,6 +4166,7 @@ function renderReader(): HTMLElement {
 
   const stretchLabel = document.createElement("label");
   stretchLabel.className = "reader__stretch";
+  stretchLabel.title = "Stretch small images to fit";
   const stretch = document.createElement("input");
   stretch.type = "checkbox";
   stretch.className = "mp-checkbox";
@@ -4173,7 +4174,7 @@ function renderReader(): HTMLElement {
   stretch.disabled = mode === "original" || mode === "webtoon";
   stretch.addEventListener("change", () => setStretchSmall(stretch.checked));
   const stretchText = document.createElement("span");
-  stretchText.textContent = "Stretch small images";
+  stretchText.textContent = "Stretch";
   stretchLabel.append(stretch, stretchText);
 
   const renderLabel = document.createElement("label");
@@ -4257,8 +4258,30 @@ function renderReader(): HTMLElement {
   track.append(bar);
   progress.append(track);
 
-  const translationGroup = document.createElement("div");
-  translationGroup.className = "reader__translation-group";
+  const makeControlGroup = (modifier: string, label: string): HTMLDivElement => {
+    const group = document.createElement("div");
+    group.className = `reader__control-group ${modifier}`;
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", label);
+    return group;
+  };
+
+  const navGroup = makeControlGroup("reader__control-group--nav", "Page navigation");
+  navGroup.append(prev, pageForm, next, progress);
+
+  const viewGroup = makeControlGroup("reader__control-group--view", "View layout");
+  viewGroup.append(modeSelect, dirBtn, stretchLabel);
+
+  const zoomGroup = makeControlGroup("reader__control-group--zoom", "Scaling and zoom");
+  const zoomSep = document.createElement("span");
+  zoomSep.className = "reader__control-sep";
+  zoomSep.setAttribute("aria-hidden", "true");
+  zoomGroup.append(renderLabel, zoomSep, zoomOut, zoomReset, zoomIn);
+
+  const translationGroup = makeControlGroup(
+    "reader__control-group--translation reader__translation-group",
+    "Translation"
+  );
 
   const translateBtn = makeButton(
     state.translationSettings.enabled ? "Show ON" : "Show",
@@ -4307,20 +4330,7 @@ function renderReader(): HTMLElement {
 
   translationGroup.append(translateBtn, autoTranslateBtn, retranslateBtn, translateSettingsBtn, translationStatus);
 
-  controls.append(
-    prev,
-    pageForm,
-    next,
-    modeSelect,
-    stretchLabel,
-    renderLabel,
-    zoomOut,
-    zoomReset,
-    zoomIn,
-    dirBtn,
-    translationGroup,
-    progress
-  );
+  controls.append(navGroup, viewGroup, zoomGroup, translationGroup);
   toolbar.append(back, title, controls);
   toolbar.addEventListener("dblclick", (e) => {
     if (isInteractiveToolbarTarget(e.target)) return;
