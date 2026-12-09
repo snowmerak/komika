@@ -71,13 +71,15 @@ export interface NormalizedRect {
 
 const MIN_NORMALIZED_BOX = 0.005;
 export const MIN_BUBBLE_FONT_PX = 4;
-export const MAX_BUBBLE_FONT_PX = 42;
+export const MAX_BUBBLE_FONT_PX = 120;
 const DEFAULT_MIN_FONT_PX = MIN_BUBBLE_FONT_PX;
 const DEFAULT_MAX_FONT_PX = MAX_BUBBLE_FONT_PX;
 const DEFAULT_LINE_HEIGHT = 1.18;
-const COMPACT_THRESHOLD_PX = 10;
-const KEEP_ALL_COMFORT_PX = 9;
-const PREFER_WRAP_GAIN_PX = 1.5;
+const COMPACT_CHECK_WIDTH_PX = 100;
+const COMPACT_CHECK_FONT_PX = 14;
+const COMPACT_GAIN_PX = 1.5;
+const WRAP_GAIN_RATIO = 1.2;
+const WRAP_GAIN_MIN_PX = 1.5;
 
 export function isTranslatableImageMime(mime: string): boolean {
   if (typeof mime !== "string") return false;
@@ -316,58 +318,82 @@ export function fitBubbleElementText(
   const innerW = Math.max(4, boxW - padX);
   const innerH = Math.max(4, boxH - padY);
   const maxPx = Math.min(MAX_BUBBLE_FONT_PX, Math.max(MIN_BUBBLE_FONT_PX, Math.floor(innerH)));
+  const bestNormalKeepAll = searchMaxFittingFontSize(
+    MIN_BUBBLE_FONT_PX,
+    maxPx,
+    fitsIn(innerW, innerH)
+  );
 
-  if (maxPx >= COMPACT_THRESHOLD_PX) {
-    const bestNormal = searchMaxFittingFontSize(
-      COMPACT_THRESHOLD_PX,
-      maxPx,
-      fitsIn(innerW, innerH)
+  // Pass 2: Check compact padding & tighter line-height under keep-all for tight or narrow bubbles.
+  let keepSize = bestNormalKeepAll;
+  let keepCompact = false;
+  if (
+    bestNormalKeepAll === null ||
+    bestNormalKeepAll < COMPACT_CHECK_FONT_PX ||
+    boxW < COMPACT_CHECK_WIDTH_PX
+  ) {
+    bubbleEl.style.padding = "2px 3px";
+    textEl.style.lineHeight = "1.14";
+    const compactPad = measurePadding(bubbleEl);
+    const cInnerW = Math.max(4, boxW - compactPad.padX);
+    const cInnerH = Math.max(4, boxH - compactPad.padY);
+    const cMaxPx = Math.min(MAX_BUBBLE_FONT_PX, Math.max(MIN_BUBBLE_FONT_PX, Math.floor(cInnerH)));
+    const bestCompactKeepAll = searchMaxFittingFontSize(
+      MIN_BUBBLE_FONT_PX,
+      cMaxPx,
+      fitsIn(cInnerW, cInnerH)
     );
-    if (bestNormal !== null) {
-      textEl.style.fontSize = `${bestNormal}px`;
-      return;
+    if (
+      bestNormalKeepAll === null ||
+      (bestCompactKeepAll !== null && bestCompactKeepAll >= bestNormalKeepAll + COMPACT_GAIN_PX)
+    ) {
+      keepSize = bestCompactKeepAll;
+      keepCompact = true;
+    } else {
+      bubbleEl.style.padding = "";
+      textEl.style.lineHeight = "";
     }
   }
 
-  // Pass 2: Tighten inner padding & line-height within the fixed base box, keeping keep-all.
-  bubbleEl.style.padding = "2px 3px";
-  textEl.style.lineHeight = "1.14";
-  const compactPad = measurePadding(bubbleEl);
-  const cInnerW = Math.max(4, boxW - compactPad.padX);
-  const cInnerH = Math.max(4, boxH - compactPad.padY);
-  const cMaxPx = Math.min(MAX_BUBBLE_FONT_PX, Math.max(MIN_BUBBLE_FONT_PX, Math.floor(cInnerH)));
-
-  const bestKeepAll = searchMaxFittingFontSize(
-    MIN_BUBBLE_FONT_PX,
-    cMaxPx,
-    fitsIn(cInnerW, cInnerH)
-  );
-  if (bestKeepAll !== null && bestKeepAll >= KEEP_ALL_COMFORT_PX) {
-    textEl.style.fontSize = `${bestKeepAll}px`;
-    return;
-  }
-
-  // Pass 3: Allow syllable/character-level wrapping inside the fixed base box for narrow bubbles.
+  // Pass 3: Compare syllable/character-level wrapping; switch only when it noticeably increases font size.
+  const useCompactForWrap =
+    keepCompact ||
+    keepSize === null ||
+    keepSize < COMPACT_CHECK_FONT_PX ||
+    boxW < COMPACT_CHECK_WIDTH_PX;
+  bubbleEl.style.padding = useCompactForWrap ? "2px 3px" : "";
   textEl.style.wordBreak = "normal";
   textEl.style.overflowWrap = "anywhere";
-  textEl.style.lineHeight = "1.12";
+  textEl.style.lineHeight = useCompactForWrap ? "1.12" : "1.18";
+  const wrapPad = measurePadding(bubbleEl);
+  const wrapInnerW = Math.max(4, boxW - wrapPad.padX);
+  const wrapInnerH = Math.max(4, boxH - wrapPad.padY);
+  const wrapMaxPx = Math.min(
+    MAX_BUBBLE_FONT_PX,
+    Math.max(MIN_BUBBLE_FONT_PX, Math.floor(wrapInnerH))
+  );
   const bestWrap = searchMaxFittingFontSize(
     MIN_BUBBLE_FONT_PX,
-    cMaxPx,
-    fitsIn(cInnerW, cInnerH)
+    wrapMaxPx,
+    fitsIn(wrapInnerW, wrapInnerH)
   );
-  if (
-    bestKeepAll !== null &&
-    (bestWrap === null || bestWrap < bestKeepAll + PREFER_WRAP_GAIN_PX)
-  ) {
-    textEl.style.wordBreak = "";
-    textEl.style.overflowWrap = "";
-    textEl.style.lineHeight = "1.14";
-    textEl.style.fontSize = `${bestKeepAll}px`;
+
+  const preferWrap =
+    keepSize === null ||
+    (bestWrap !== null &&
+      bestWrap >= keepSize * WRAP_GAIN_RATIO &&
+      bestWrap >= keepSize + WRAP_GAIN_MIN_PX);
+
+  if (preferWrap) {
+    textEl.style.fontSize = `${bestWrap ?? MIN_BUBBLE_FONT_PX}px`;
     return;
   }
 
-  textEl.style.fontSize = `${bestWrap ?? MIN_BUBBLE_FONT_PX}px`;
+  bubbleEl.style.padding = keepCompact ? "2px 3px" : "";
+  textEl.style.wordBreak = "";
+  textEl.style.overflowWrap = "";
+  textEl.style.lineHeight = keepCompact ? "1.14" : "";
+  textEl.style.fontSize = `${keepSize}px`;
 }
 
 export function fitAllOverlayBubbles(overlay: HTMLElement): void {

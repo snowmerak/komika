@@ -1528,7 +1528,11 @@ func mapRawBubblesToNormalized(
 		if origImg != nil && i < len(segments) && segments[i].Kind == BubbleKindSolid {
 			seg := segments[i]
 			if maskURL := EncodeTextMaskPNGDataURL(seg); maskURL != "" {
-				ix, iy, iw, ih := rectToNormalized(seg.InscribedRect)
+				placeRect := seg.PlacementRect
+				if placeRect.Empty() {
+					placeRect = seg.InscribedRect
+				}
+				ix, iy, iw, ih := rectToNormalized(placeRect)
 				if iw >= 0.005 && ih >= 0.005 {
 					tb.X = ix
 					tb.Y = iy

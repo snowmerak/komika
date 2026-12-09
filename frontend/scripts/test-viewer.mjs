@@ -1154,7 +1154,7 @@ try {
   const smallBoxFont = translation.estimateBubbleFontSize("안녕하세요 반갑습니다 정말 길고 긴 대사입니다", 60, 80);
   const tightBoxFont = translation.estimateBubbleFontSize("정말이지 믿을 수 없을 만큼 길고 긴 대사입니다만 그래도 말풍선 안에 꼭 맞춰야 해요", 55, 75);
   const largeBoxFont = translation.estimateBubbleFontSize("야!", 180, 220);
-  assert.ok(smallBoxFont >= 4 && smallBoxFont <= 42);
+  assert.ok(smallBoxFont >= 4 && smallBoxFont <= 120);
   assert.ok(tightBoxFont >= 4 && tightBoxFont < 9);
   assert.ok(largeBoxFont > smallBoxFont);
 
@@ -1397,7 +1397,7 @@ try {
         assert.ok(wrapPx >= 9 && wrapPx <= 14.5, `expected readable wrapped size, got ${wrapPx}`);
       }
 
-      // 3) Short text in a spacious bubble keeps default padding and keep-all at a larger font size.
+      // 3) Short text in a spacious bubble keeps default padding and keep-all and scales past old 42px cap.
       {
         const bubbleEl = createMockEl({
           clientWidth: 160,
@@ -1426,7 +1426,47 @@ try {
         assert.equal(textEl.style.wordBreak, "");
         assert.equal(textEl.style.overflowWrap, "");
         const spaciousPx = parseFloat(textEl.style.fontSize);
-        assert.ok(spaciousPx >= 30 && spaciousPx <= 42, `expected large font in spacious bubble, got ${spaciousPx}`);
+        assert.ok(spaciousPx > 42 && spaciousPx <= 120, `expected >42px in spacious bubble, got ${spaciousPx}`);
+      }
+
+      // 4) Narrow tall bubble where keep-all gets trapped small switches to syllable wrap for a much larger font.
+      {
+        const bubbleEl = createMockEl({
+          clientWidth: 60,
+          clientHeight: 180,
+          dataset: { baseX: "0.2", baseY: "0.1", baseW: "0.06", baseH: "0.18" },
+        });
+        const textEl = {
+          style: {
+            fontSize: "",
+            lineHeight: "",
+            wordBreak: "",
+            overflowWrap: "",
+          },
+          textContent: "엄청긴한글어절 두번째",
+          get scrollWidth() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            if (this.style.overflowWrap === "anywhere") {
+              // Syllable wrap uses single-character columns so up to ~55px width fits 2 chars at 25px+
+              return Math.ceil(fs * 2.1);
+            }
+            // keep-all traps the 5-char word width at 5 * fs -> forces <= ~11px
+            return Math.ceil(fs * 5.0);
+          },
+          get scrollHeight() {
+            const fs = parseFloat(this.style.fontSize) || 12;
+            const lh = parseFloat(this.style.lineHeight) || 1.22;
+            if (this.style.overflowWrap === "anywhere") {
+              return Math.ceil(5 * fs * lh);
+            }
+            return Math.ceil(2 * fs * lh);
+          },
+        };
+        translation.fitBubbleElementText(bubbleEl, textEl);
+        assert.equal(textEl.style.wordBreak, "normal");
+        assert.equal(textEl.style.overflowWrap, "anywhere");
+        const tallWrapPx = parseFloat(textEl.style.fontSize);
+        assert.ok(tallWrapPx >= 18, `expected tall narrow bubble to grow via wrap >=18px, got ${tallWrapPx}`);
       }
     } finally {
       if (prevWindow === undefined) {

@@ -154,6 +154,11 @@ func TestAnalyzeBubbleRegionSolidOvalWhite(t *testing.T) {
 			t.Fatalf("inscribed corner %v escaped oval interior: rect=%v", pt, res.InscribedRect)
 		}
 	}
+
+	if !res.InscribedRect.In(res.PlacementRect) || !res.PlacementRect.In(res.CleanRect) {
+		t.Fatalf("expected InscribedRect %v <= PlacementRect %v <= CleanRect %v",
+			res.InscribedRect, res.PlacementRect, res.CleanRect)
+	}
 }
 
 func TestAnalyzeBubbleRegionInvertedBlackBubble(t *testing.T) {

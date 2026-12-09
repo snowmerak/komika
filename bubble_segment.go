@@ -36,6 +36,7 @@ type BubbleSegmentResult struct {
 	RawRect         image.Rectangle
 	CleanRect       image.Rectangle
 	InscribedRect   image.Rectangle
+	PlacementRect   image.Rectangle
 	TextRect        image.Rectangle
 	BgColor         color.NRGBA
 	FgColor         color.NRGBA
@@ -67,6 +68,7 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 	res.RawRect = raw
 	res.CleanRect = raw
 	res.InscribedRect = raw
+	res.PlacementRect = raw
 	if raw.Empty() || raw.Dx() < 4 || raw.Dy() < 4 {
 		return res
 	}
@@ -148,9 +150,21 @@ func AnalyzeBubbleRegion(img image.Image, rawRect image.Rectangle) BubbleSegment
 	if solid {
 		res.Kind = BubbleKindSolid
 		res.InscribedRect = inscribedLocal.Add(roi.Min)
+		placement := res.InscribedRect
+		if !res.TextRect.Empty() && !res.CleanRect.Empty() {
+			textInBubble := res.TextRect.Intersect(res.CleanRect)
+			if !textInBubble.Empty() {
+				u := placement.Union(textInBubble).Intersect(res.CleanRect)
+				if !u.Empty() {
+					placement = u
+				}
+			}
+		}
+		res.PlacementRect = placement
 	} else {
 		res.Kind = BubbleKindComplex
 		res.InscribedRect = raw
+		res.PlacementRect = raw
 	}
 
 	inscribedRatio := inscribedArea / rawArea
