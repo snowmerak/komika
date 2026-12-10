@@ -1165,17 +1165,23 @@ try {
       targetLanguage: "Korean",
       reasoningMode: "NONE",
     }),
-    "http://macstudio:1234/v1|qwen4-35b-a3b-uncensored|Korean|none"
+    "korean"
   );
   assert.equal(
     translation.translationConfigSignature({
-      endpoint: "http://macstudio:1234/v1/",
+      endpoint: "http://other:8080/v1",
+      model: "ocr-vlm",
+      translationModel: "text-llm",
+      targetLanguage: " Korean ",
+      reasoningMode: "default",
+    }),
+    translation.translationConfigSignature({
+      endpoint: "http://macstudio:1234/v1",
       model: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
       translationModel: "gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp",
-      targetLanguage: "Korean",
+      targetLanguage: "korean",
       reasoningMode: "none",
-    }),
-    "http://macstudio:1234/v1|gemma4-26b-a4b-qat-uncensored-hauhaucs-balanced-mtp|Korean|none"
+    })
   );
   assert.notEqual(
     translation.translationConfigSignature({
@@ -1188,8 +1194,8 @@ try {
     translation.translationConfigSignature({
       endpoint: "http://macstudio:1234/v1",
       model: "ocr-vlm",
-      translationModel: "ocr-vlm",
-      targetLanguage: "Korean",
+      translationModel: "text-llm",
+      targetLanguage: "English",
       reasoningMode: "none",
     })
   );

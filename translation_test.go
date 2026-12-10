@@ -132,13 +132,12 @@ func TestTranslationStoreDefaultsValidationAndPersistence(t *testing.T) {
 		t.Fatalf("reloaded mismatch: got %+v want %+v", reloaded.Get(), updated)
 	}
 
-	// Single-model translationConfigKey must stay invariant whether TranslationModel is empty or equal to Model,
-	// and must change when a distinct TranslationModel is configured.
+	// translationConfigKey must depend only on TargetLanguage (trimmed, case-insensitive), ignoring endpoint/model/reasoning changes.
 	kEmpty := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TargetLanguage: "Korean", ReasoningMode: "none"})
-	kSame := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TranslationModel: "m1", TargetLanguage: "Korean", ReasoningMode: "none"})
-	kSplit := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TranslationModel: "m2", TargetLanguage: "Korean", ReasoningMode: "none"})
-	if kEmpty != kSame || kSplit == kSame {
-		t.Fatalf("unexpected config key behavior: empty=%s same=%s split=%s", kEmpty, kSame, kSplit)
+	kOtherModelAndReasoning := translationConfigKey(TranslationSettings{Endpoint: "http://y:9999/v1", Model: "m2", TranslationModel: "m3", TargetLanguage: " korean ", ReasoningMode: "default"})
+	kEnglish := translationConfigKey(TranslationSettings{Endpoint: "http://x/v1", Model: "m1", TargetLanguage: "English", ReasoningMode: "none"})
+	if kEmpty != kOtherModelAndReasoning || kEnglish == kEmpty {
+		t.Fatalf("unexpected config key behavior: empty=%s other=%s english=%s", kEmpty, kOtherModelAndReasoning, kEnglish)
 	}
 
 	// Legacy JSON without prefetchAhead, autoTranslate, or translationModel should migrate cleanly.

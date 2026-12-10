@@ -253,18 +253,13 @@ func (s *TranslationStore) persistLocked(candidate TranslationSettings) error {
 	return nil
 }
 
-// translationConfigKey uniquely identifies settings affecting VLM output (excluding Enabled, AutoTranslate, and raw APIKey).
+// translationConfigKey partitions cached translations strictly by target language (combined with image hash on disk)
+// so changing endpoint, OCR/translation models, or reasoning mode reuses existing cached translations unless re-translated.
 func translationConfigKey(s TranslationSettings) string {
-	parts := []string{
-		s.Endpoint,
-		s.Model,
-		s.TargetLanguage,
-		s.ReasoningMode,
+	lang := strings.ToLower(strings.TrimSpace(s.TargetLanguage))
+	if lang == "" {
+		lang = strings.ToLower(defaultTranslationTargetLanguage)
 	}
-	trModel := strings.TrimSpace(s.TranslationModel)
-	if trModel != "" && trModel != s.Model {
-		parts = append(parts, trModel)
-	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	sum := sha256.Sum256([]byte(lang))
 	return hex.EncodeToString(sum[:])
 }

@@ -193,21 +193,13 @@ export function estimateBubbleFontSize(
 }
 
 export function translationConfigSignature(settings: {
-  endpoint: string;
-  model: string;
+  endpoint?: string;
+  model?: string;
   translationModel?: string;
   targetLanguage: string;
-  reasoningMode: string;
+  reasoningMode?: string;
 }): string {
-  const ocrModel = settings.model.trim();
-  const trModel = (settings.translationModel ?? "").trim();
-  const modelKey = trModel && trModel !== ocrModel ? `${ocrModel}->${trModel}` : ocrModel;
-  return [
-    settings.endpoint.trim().replace(/\/+$/, ""),
-    modelKey,
-    settings.targetLanguage.trim(),
-    settings.reasoningMode.trim().toLowerCase(),
-  ].join("|");
+  return settings.targetLanguage.trim().toLowerCase();
 }
 
 function sanitizeColor(value: string | undefined, fallback: string): string {
