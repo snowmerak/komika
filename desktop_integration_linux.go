@@ -3,16 +3,12 @@
 package main
 
 import (
-	_ "embed"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 )
-
-//go:embed build/appicon.png
-var appIconPNG []byte
 
 const (
 	desktopFileName = "komika.desktop"
