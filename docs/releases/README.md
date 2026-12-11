@@ -4,6 +4,7 @@ English release notes for Komika GitHub Releases.
 
 | Version | Notes |
 |---------|--------|
+| [v0.5.5](./v0.5.5.md) | Cross-platform background tray persistence, size-preserving window activation, and image-hash + target-language cache keys |
 | [v0.5.4](./v0.5.4.md) | Pixel bubble masking, manual Edit drag/resize, WebP studio-range `#ffffff` fix, overlap resolution, semi-transparent bubbles, and `qwen4` OCR default |
 | [v0.5.3](./v0.5.3.md) | Hotfix: remove `max_tokens` cap, increase timeout/buffer limits, automatic JSON parse retry |
 | [v0.5.2](./v0.5.2.md) | Split Detection/OCR & Translation models (`gemma4` default), grouped reader toolbar, native `ubuntu-24.04-arm` CI, Sumi Darkroom site refresh |

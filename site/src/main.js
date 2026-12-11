@@ -2,10 +2,10 @@ import "./theme.css";
 import "./site.css";
 
 const GH = "https://github.com/snowmerak/komika";
+const RELEASE_V055 = `${GH}/releases/tag/v0.5.5`;
 const RELEASE_V054 = `${GH}/releases/tag/v0.5.4`;
-const RELEASE_V053 = `${GH}/releases/tag/v0.5.3`;
 const RELEASES = `${GH}/releases`;
-const DOCS_V054 = `${GH}/blob/main/docs/releases/v0.5.4.md`;
+const DOCS_V055 = `${GH}/blob/main/docs/releases/v0.5.5.md`;
 
 document.querySelector("#app").innerHTML = `
 <a class="site-skip" href="#main">Skip to content</a>
@@ -38,12 +38,12 @@ document.querySelector("#app").innerHTML = `
         overlays, and playback that recovers when the host WebView cannot decode a clip.
       </p>
       <div class="mp-badge-row site-hero__badges">
-        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.4</span>
+        <span class="mp-badge mp-badge--sm mp-badge--type">v0.5.5</span>
         <span class="mp-badge mp-badge--sm mp-badge--sealed">Windows · Linux · macOS</span>
         <span class="mp-badge mp-badge--sm mp-badge--partial">amd64 · arm64</span>
       </div>
       <div class="mp-button-row">
-        <a class="mp-button mp-button--primary" href="${RELEASE_V054}">Get v0.5.4</a>
+        <a class="mp-button mp-button--primary" href="${RELEASE_V055}">Get v0.5.5</a>
         <a class="mp-button mp-button--secondary" href="${GH}">View source</a>
         <a class="mp-button mp-button--ghost" href="#features">Explore features</a>
       </div>
@@ -171,11 +171,11 @@ document.querySelector("#app").innerHTML = `
   <section class="site-section" id="release" aria-labelledby="release-title">
     <div class="mp-section-heading">
       <p class="mp-eyebrow">Release</p>
-      <h2 id="release-title">What’s new in v0.5.4</h2>
+      <h2 id="release-title">What’s new in v0.5.5</h2>
       <p class="mp-text--secondary">
         Since
-        <a href="${RELEASE_V053}">v0.5.3</a>
-        — pixel-level speech-bubble masking, interactive bubble editing, and WebP studio-range color fidelity.
+        <a href="${RELEASE_V054}">v0.5.4</a>
+        — cross-platform background tray persistence, size-preserving window activation, and simplified translation cache keys.
       </p>
     </div>
     <div class="mp-grid mp-grid--wide mp-grid--start">
@@ -183,19 +183,18 @@ document.querySelector("#app").innerHTML = `
         <div class="mp-card__header">
           <div>
             <p class="mp-card__eyebrow">Highlights</p>
-            <h3 class="mp-card__title">Bubble Masking · Edit Mode · Color Fix</h3>
+            <h3 class="mp-card__title">Tray Persistence · Window Focus · Cache Key</h3>
           </div>
         </div>
         <ul class="site-list mp-text--secondary">
-          <li>Pixel-level glyph masking &amp; closed-bubble expansion preserving borders and line art</li>
-          <li>Interactive <code class="site-code">Edit</code> mode to drag and corner-resize translated bubbles</li>
-          <li>WebP BT.601 studio-range conversion (<code class="site-code">#ffffff</code>) + cache load visual refresh</li>
-          <li>Adjacent bubble overlap resolution, Korean punctuation protection, and semi-transparent backgrounds</li>
-          <li>Split defaults restored: <code class="site-code">qwen4</code> Detection/OCR + <code class="site-code">gemma4</code> Translation</li>
+          <li>Cross-platform background persistence &amp; system tray (<code class="site-code">Show Komika</code> / <code class="site-code">Quit Komika</code>) on Windows, macOS, and Linux</li>
+          <li>Re-opening or opening another file with Komika brings the window to front without shrinking maximized or custom bounds</li>
+          <li>macOS Dock reopen &amp; OS file-open integration preserve existing window geometry</li>
+          <li>Translation cache keyed strictly by <code class="site-code">image SHA-256 + target language</code> so cached pages survive model/endpoint changes</li>
         </ul>
         <div class="mp-card__actions mp-button-row">
-          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V054}">GitHub Release</a>
-          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V054}">Full notes</a>
+          <a class="mp-button mp-button--primary mp-button--sm" href="${RELEASE_V055}">GitHub Release</a>
+          <a class="mp-button mp-button--secondary mp-button--sm" href="${DOCS_V055}">Full notes</a>
         </div>
       </article>
       <aside class="mp-card mp-card--relic">

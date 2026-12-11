@@ -4,7 +4,7 @@ Local-first comic reader for CBZ/ZIP, CBR/RAR, CB7/7z archives, image/video/audi
 
 **Languages:** [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md)
 
-> **v0.5.4:** Pixel-level speech-bubble glyph masking, interactive `Edit` bubble move/resize, studio-range WebP `#ffffff` color fix, adjacent-bubble overlap resolution, semi-transparent bubble backgrounds, and `qwen4` OCR default. See the [release notes](docs/releases/v0.5.4.md).
+> **v0.5.5:** Added cross-platform background persistence with system tray support (Windows/macOS/Linux), size-preserving foreground activation when opening additional files, and image-hash + target-language translation cache keying. See the [release notes](docs/releases/v0.5.5.md).
 
 ## Features
 
