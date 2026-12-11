@@ -4,6 +4,7 @@ import (
 	"embed"
 	"log"
 	"os"
+	"runtime"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -12,15 +13,23 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed build/appicon.png
+var appIconPNG []byte
+
 func main() {
+	allowSecondInstanceForeground()
+
 	comicService, err := NewComicService()
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	windowCtrl := &windowLifecycleController{}
+
 	app := application.New(application.Options{
 		Name:             "Komika",
 		Description:      "Cross-platform manga viewer",
+		Icon:             appIconPNG,
 		FileAssociations: associatedFileExts,
 		Services: []application.Service{
 			application.NewService(comicService),
@@ -30,7 +39,14 @@ func main() {
 			Middleware: mediaMiddleware(comicService),
 		},
 		Mac: application.MacOptions{
-			ApplicationShouldTerminateAfterLastWindowClosed: true,
+			ApplicationShouldTerminateAfterLastWindowClosed: false,
+		},
+		Linux: application.LinuxOptions{
+			DisableQuitOnLastWindowClosed: true,
+			ProgramName:                   "komika",
+		},
+		Windows: application.WindowsOptions{
+			DisableQuitOnLastWindowClosed: true,
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: "com.komika.app",
@@ -38,16 +54,22 @@ func main() {
 				if p := firstAssociatedPath(data.Args, data.WorkingDir); p != "" {
 					requestOpenPath(p)
 				}
-				if mainWindow != nil {
-					mainWindow.Restore()
-					mainWindow.Focus()
-				}
+				windowCtrl.Activate()
 			},
 		},
 	})
 
+	quitApp := func() {
+		windowCtrl.BeginQuit()
+		app.Quit()
+	}
+
 	app.Event.OnApplicationEvent(events.Common.ApplicationOpenedWithFile, func(e *application.ApplicationEvent) {
 		requestOpenPath(e.Context().Filename())
+		windowCtrl.Activate()
+	})
+	app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(_ *application.ApplicationEvent) {
+		windowCtrl.Activate()
 	})
 
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
@@ -65,6 +87,34 @@ func main() {
 		URL:              "/",
 	})
 	mainWindow = win
+	windowCtrl.Attach(win, func() {
+		raiseWindowPlatform(win)
+	})
+	win.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
+		windowCtrl.HandleWindowClosing(event.Cancel)
+	})
+
+	trayMenu := app.NewMenu()
+	trayMenu.Add("Show Komika").OnClick(func(_ *application.Context) {
+		windowCtrl.Activate()
+	})
+	trayMenu.AddSeparator()
+	trayMenu.Add("Quit Komika").OnClick(func(_ *application.Context) {
+		quitApp()
+	})
+
+	tray := app.SystemTray.New()
+	tray.SetTooltip("Komika")
+	tray.SetIcon(buildTrayIconPNG(appIconPNG, 64))
+	tray.SetMenu(trayMenu)
+	if runtime.GOOS != "darwin" {
+		tray.OnClick(func() {
+			windowCtrl.Activate()
+		})
+		tray.OnDoubleClick(func() {
+			windowCtrl.Activate()
+		})
+	}
 
 	win.OnWindowEvent(events.Common.WindowFilesDropped, func(event *application.WindowEvent) {
 		files := event.Context().DroppedFiles()
